@@ -14,13 +14,7 @@ struct HomePlaceholder: View {
         if steam.isLoadingLibrary {
             ProgressView("Loading Library")
         } else if let error = steam.libraryError {
-            ContentUnavailableView {
-                Label("Couldn't Load Library", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(error)
-            } actions: {
-                Button("Try Again") { Task { await steam.retryLibrary() } }
-            }
+            ContentUnavailableView("Couldn't Load Library", systemImage: "exclamationmark.triangle", description: Text(error))
         } else {
             ContentUnavailableView {
                 Label("No Games Yet", systemImage: "books.vertical")
