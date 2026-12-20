@@ -198,21 +198,7 @@ jobs:
             git -C "$SWH_BARE" config uploadpack.allowReachableSHA1InWant true
             git -C "$SWH_BARE" cat-file -e "${KRKRSDL3_COMMIT}^{commit}" || { echo "::error::Pinned krkrsdl3 commit ${KRKRSDL3_COMMIT} missing in SWH snapshot."; exit 1; }
 
-            python3 - "$PARENT/KiriKit/Scripts/krkr2/fetch.sh" "$SWH_BARE" <<'PY'
-            import pathlib, sys
-            p = pathlib.Path(sys.argv[1])
-            swh = sys.argv[2]
-            text = p.read_text()
-            text = text.replace(
-                "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer",
-                'export DEVELOPER_DIR="${DEVELOPER_DIR_OVERRIDE:-${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}}"',
-            )
-            old_url = "KRKRSDL3_URL=https://github.com/krkrsdl3/krkrsdl3"
-            assert old_url in text, "KRKRSDL3_URL line not found in fetch.sh"
-            text = text.replace(old_url, f'KRKRSDL3_URL="file://{swh}"', 1)
-            p.write_text(text)
-            PY
-
+            python3 -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); swh = sys.argv[2]; t = p.read_text(); old_url = "KRKRSDL3_URL=https://github.com/krkrsdl3/krkrsdl3"; assert old_url in t, "KRKRSDL3_URL not found"; t = t.replace("export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer", "export DEVELOPER_DIR=\"${DEVELOPER_DIR_OVERRIDE:-${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}}\"").replace(old_url, f"KRKRSDL3_URL=\"file://{swh}\"", 1); p.write_text(t)' "$PARENT/KiriKit/Scripts/krkr2/fetch.sh" "$SWH_BARE"
             (cd "$PARENT/KiriKit" && SHIORI_FFMPEG="$GITHUB_WORKSPACE" ./Scripts/krkr2/fetch.sh && SHIORI_FFMPEG="$GITHUB_WORKSPACE" ./Scripts/krkr2/build-framework.sh)
             cp -R "$PARENT/KiriKit/Vendor/ShioriKrkr.xcframework" Vendor/
             rm -rf "$PARENT/KiriKit" /tmp/swh-krkrsdl3 /tmp/krkrsdl3.git.tar
