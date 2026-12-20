@@ -25,12 +25,51 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Authenticate GitHub HTTPS clones with GITHUB_TOKEN
+      - name: Set up smart git wrapper (anonymous first, token only on 401)
         env:
+          PUBLIC_GIT_TOKEN: ${{ secrets.PUBLIC_GIT_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-          git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $AUTH_HEADER"
+          set -euo pipefail
+          git config --global --unset-all "http.https://github.com/.extraheader" || true
+
+          REAL_GIT="$(command -v git)"
+          TOKEN="${PUBLIC_GIT_TOKEN:-$GH_TOKEN}"
+          AUTH_B64="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$AUTH_B64"
+          echo "FALLBACK_AUTH_HEADER=AUTHORIZATION: basic $AUTH_B64" >> "$GITHUB_ENV"
+
+          mkdir -p /tmp/gitwrap
+          cat > /tmp/gitwrap/git <<EOF
+          #!/usr/bin/env bash
+          REAL_GIT="$REAL_GIT"
+          EOF
+          cat >> /tmp/gitwrap/git <<'EOF'
+          IS_FETCH=0
+          for arg in "$@"; do
+            case "$arg" in
+              clone|fetch|ls-remote) IS_FETCH=1; break ;;
+            esac
+          done
+          if [ "$IS_FETCH" -eq 0 ]; then
+            exec "$REAL_GIT" "$@"
+          fi
+          ERR_FILE="$(mktemp)"
+          trap 'rm -f "$ERR_FILE"' EXIT
+          set +e
+          "$REAL_GIT" "$@" 2>"$ERR_FILE"
+          RC=$?
+          set -e
+          cat "$ERR_FILE" >&2
+          if [ "$RC" -ne 0 ] && grep -qE "could not read Username|Authentication failed|error: 401|HTTP/2 401" "$ERR_FILE" && [ -n "${FALLBACK_AUTH_HEADER:-}" ]; then
+            echo "[gitwrap] Anonymous fetch got 401; retrying with GitHub token..." >&2
+            rm -f "$ERR_FILE"
+            exec "$REAL_GIT" -c "http.https://github.com/.extraheader=$FALLBACK_AUTH_HEADER" "$@"
+          fi
+          exit "$RC"
+          EOF
+          chmod +x /tmp/gitwrap/git
+          echo "/tmp/gitwrap" >> "$GITHUB_PATH"
 
       - name: Select Xcode 26
         run: |
