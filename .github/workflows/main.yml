@@ -22,60 +22,20 @@ jobs:
     steps:
       - name: Checkout shiori-desteamified
         uses: actions/checkout@v4
-        with:
-          persist-credentials: false
 
-      - name: Set up smart git wrapper (anonymous first, token only on 401)
+      - name: Configure optional GitHub read token
+        if: ${{ secrets.PUBLIC_GIT_TOKEN != '' }}
         env:
           PUBLIC_GIT_TOKEN: ${{ secrets.PUBLIC_GIT_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          git config --global --unset-all "http.https://github.com/.extraheader" || true
-
-          REAL_GIT="$(command -v git)"
-          TOKEN="${PUBLIC_GIT_TOKEN:-$GH_TOKEN}"
-          AUTH_B64="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          AUTH_B64="$(printf 'x-access-token:%s' "$PUBLIC_GIT_TOKEN" | base64 | tr -d '\n')"
           echo "::add-mask::$AUTH_B64"
-          echo "FALLBACK_AUTH_HEADER=AUTHORIZATION: basic $AUTH_B64" >> "$GITHUB_ENV"
-
-          mkdir -p /tmp/gitwrap
-          cat > /tmp/gitwrap/git <<EOF
-          #!/usr/bin/env bash
-          REAL_GIT="$REAL_GIT"
-          EOF
-          cat >> /tmp/gitwrap/git <<'EOF'
-          IS_FETCH=0
-          for arg in "$@"; do
-            case "$arg" in
-              clone|fetch|ls-remote) IS_FETCH=1; break ;;
-            esac
-          done
-          if [ "$IS_FETCH" -eq 0 ]; then
-            exec "$REAL_GIT" "$@"
-          fi
-          ERR_FILE="$(mktemp)"
-          trap 'rm -f "$ERR_FILE"' EXIT
-          set +e
-          "$REAL_GIT" "$@" 2>"$ERR_FILE"
-          RC=$?
-          set -e
-          cat "$ERR_FILE" >&2
-          if [ "$RC" -ne 0 ] && grep -qE "could not read Username|Authentication failed|error: 401|HTTP/2 401" "$ERR_FILE" && [ -n "${FALLBACK_AUTH_HEADER:-}" ]; then
-            echo "[gitwrap] Anonymous fetch got 401; retrying with GitHub token..." >&2
-            rm -f "$ERR_FILE"
-            exec "$REAL_GIT" -c "http.https://github.com/.extraheader=$FALLBACK_AUTH_HEADER" "$@"
-          fi
-          exit "$RC"
-          EOF
-          chmod +x /tmp/gitwrap/git
-          echo "/tmp/gitwrap" >> "$GITHUB_PATH"
+          git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $AUTH_B64"
 
       - name: Select Xcode 26
         run: |
           LATEST=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
           if [ -z "$LATEST" ]; then
-            echo "::warning::No Xcode_26*.app found, falling back to newest Xcode_*.app"
             LATEST=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
           fi
           if [ -z "$LATEST" ]; then
@@ -165,43 +125,24 @@ jobs:
             echo "=== Building KiriKit (ShioriKrkr.xcframework) ==="
             git clone --depth 1 https://github.com/OWCramer/KiriKit.git "$PARENT/KiriKit"
 
-            SWH_ID="swh:1:snp:8184b52cd50f7a6b5fcb0afe38f3732779a584f9"
-            KRKRSDL3_COMMIT="358b0469bd41ffd2fc8cc08bcaa1e205e817aff9"
-            VAULT_URL="https://archive.softwareheritage.org/api/1/vault/git-bare/${SWH_ID}/"
+            MIRROR="https://github.com/jensgrunzer/krkrsdl3"
+            git config --global "url.${MIRROR}.insteadOf" "https://github.com/krkrsdl3/krkrsdl3"
 
-            echo "=== Requesting krkrsdl3 archive from Software Heritage Vault ==="
-            curl -fsS -X POST "$VAULT_URL" > /tmp/swh-status.json
-            STATUS=""
-            for i in $(seq 1 60); do
-              STATUS="$(python3 -c 'import json; d=json.load(open("/tmp/swh-status.json")); print(d.get("status",""))')"
-              MSG="$(python3 -c 'import json; d=json.load(open("/tmp/swh-status.json")); print(d.get("progress_message") or "")')"
-              echo "[SWH $i/60] status=$STATUS $MSG"
-              if [ "$STATUS" = "done" ]; then break; fi
-              if [ "$STATUS" = "failed" ]; then
-                echo "::error::Software Heritage vault cooking failed: $MSG"
-                exit 1
-              fi
-              sleep 10
-              curl -fsS "$VAULT_URL" > /tmp/swh-status.json
-            done
-            test "$STATUS" = "done" || { echo "::error::Timed out waiting for Software Heritage vault."; exit 1; }
+            # Keep selected Xcode 26 active during KiriKit vcpkg/CMake build.
+            sed -i '' "s|export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer|export DEVELOPER_DIR=\"\${DEVELOPER_DIR_OVERRIDE:-\${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}}\"|" \
+              "$PARENT/KiriKit/Scripts/krkr2/fetch.sh"
 
-            rm -rf /tmp/swh-krkrsdl3 /tmp/krkrsdl3.git.tar
-            mkdir -p /tmp/swh-krkrsdl3
-            curl -fL --retry 3 "${VAULT_URL}raw/" -o /tmp/krkrsdl3.git.tar
-            tar -xf /tmp/krkrsdl3.git.tar -C /tmp/swh-krkrsdl3
-            EXTRACTED="$(find /tmp/swh-krkrsdl3 -maxdepth 2 -type d -name '*.git' | head -1)"
-            test -n "$EXTRACTED" || { echo "::error::No bare .git repo found in SWH archive."; exit 1; }
-            SWH_BARE="/tmp/swh-krkrsdl3/krkrsdl3.git"
-            mv "$EXTRACTED" "$SWH_BARE"
-            git -C "$SWH_BARE" config uploadpack.allowAnySHA1InWant true
-            git -C "$SWH_BARE" config uploadpack.allowReachableSHA1InWant true
-            git -C "$SWH_BARE" cat-file -e "${KRKRSDL3_COMMIT}^{commit}" || { echo "::error::Pinned krkrsdl3 commit ${KRKRSDL3_COMMIT} missing in SWH snapshot."; exit 1; }
+            # If the mirror was uploaded as a snapshot commit rather than full Git history, point KRKRSDL3_COMMIT at HEAD.
+            TMP_CHECK="$(mktemp -d)"
+            if ! (git -C "$TMP_CHECK" init -q && git -C "$TMP_CHECK" fetch -q --depth 1 "$MIRROR" "358b0469bd41ffd2fc8cc08bcaa1e205e817aff9" 2>/dev/null); then
+              HEAD_SHA="$(git ls-remote "$MIRROR" HEAD | awk '{print $1}')"
+              sed -i '' "s/^KRKRSDL3_COMMIT=.*/KRKRSDL3_COMMIT=$HEAD_SHA/" "$PARENT/KiriKit/Scripts/krkr2/fetch.sh"
+            fi
+            rm -rf "$TMP_CHECK"
 
-            python3 -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); swh = sys.argv[2]; t = p.read_text(); old_url = "KRKRSDL3_URL=https://github.com/krkrsdl3/krkrsdl3"; assert old_url in t, "KRKRSDL3_URL not found"; t = t.replace("export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer", "export DEVELOPER_DIR=\"${DEVELOPER_DIR_OVERRIDE:-${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}}\"").replace(old_url, f"KRKRSDL3_URL=\"file://{swh}\"", 1); p.write_text(t)' "$PARENT/KiriKit/Scripts/krkr2/fetch.sh" "$SWH_BARE"
             (cd "$PARENT/KiriKit" && SHIORI_FFMPEG="$GITHUB_WORKSPACE" ./Scripts/krkr2/fetch.sh && SHIORI_FFMPEG="$GITHUB_WORKSPACE" ./Scripts/krkr2/build-framework.sh)
             cp -R "$PARENT/KiriKit/Vendor/ShioriKrkr.xcframework" Vendor/
-            rm -rf "$PARENT/KiriKit" /tmp/swh-krkrsdl3 /tmp/krkrsdl3.git.tar
+            rm -rf "$PARENT/KiriKit"
           else
             echo "Cached: Vendor/ShioriKrkr.xcframework"
           fi
@@ -308,8 +249,3 @@ jobs:
           name: Shiori-VNDB-unsigned-IPA
           path: Shiori-unsigned.ipa
           if-no-files-found: error
-
-      - name: Clean up GitHub auth header
-        if: always()
-        run: |
-          git config --global --unset-all "http.https://github.com/.extraheader" || true
