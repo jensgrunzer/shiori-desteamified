@@ -11,14 +11,35 @@ on:
 permissions:
   contents: read
 
+env:
+  GIT_TERMINAL_PROMPT: "0"
+
 jobs:
   build-ios-device:
     runs-on: macos-26
     timeout-minutes: 60
 
     steps:
-      - name: Checkout Shiori
+      - name: Checkout shiori-desteamified
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Authenticate GitHub HTTPS clones with GITHUB_TOKEN
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $AUTH_HEADER"
+
+      - name: Apply VNDB-first patch (if present and not yet applied)
+        run: |
+          if [ -f apply_vndb_first.py ] && [ ! -d App/Sources/VNDB ]; then
+            python3 apply_vndb_first.py --dry-run
+            python3 apply_vndb_first.py
+          else
+            echo "Skipping patch (already applied or apply_vndb_first.py not present)."
+          fi
 
       - name: Select Xcode 26
         run: |
@@ -50,8 +71,9 @@ jobs:
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
 
-      - name: Cache Vendor frameworks
-        uses: actions/cache@v4
+      - name: Restore cached Vendor frameworks
+        id: vendor-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             Vendor/ShioriFFmpeg.xcframework
@@ -103,15 +125,16 @@ jobs:
           PARENT="$(dirname "$GITHUB_WORKSPACE")"
           mkdir -p Vendor
 
-          # Shiori's README expects all repos side-by-side (shiori/, KiriKit/, SiglusKit/, LucaKit/).
-          if [ "$(basename "$GITHUB_WORKSPACE")" != "shiori" ]; then
-            ln -sfn "$GITHUB_WORKSPACE" "$PARENT/shiori"
-          fi
+          # Shiori's scripts expect a sibling directory named "shiori".
+          ln -sfn "$GITHUB_WORKSPACE" "$PARENT/shiori"
+
+          # Note: ArtemisKit and CatSystemKit are pure Swift/Metal packages with no
+          # Vendor/*.xcframework build step; xcodebuild resolves them via SwiftPM below.
 
           if [ ! -d "Vendor/ShioriKrkr.xcframework" ]; then
             echo "=== Building KiriKit (ShioriKrkr.xcframework) ==="
             git clone --depth 1 https://github.com/OWCramer/KiriKit.git "$PARENT/KiriKit"
-            (cd "$PARENT/KiriKit" && ./Scripts/krkr2/fetch.sh && ./Scripts/krkr2/build-framework.sh)
+            (cd "$PARENT/KiriKit" && SHIORI_FFMPEG="$GITHUB_WORKSPACE" ./Scripts/krkr2/fetch.sh && SHIORI_FFMPEG="$GITHUB_WORKSPACE" ./Scripts/krkr2/build-framework.sh)
             cp -R "$PARENT/KiriKit/Vendor/ShioriKrkr.xcframework" Vendor/
             rm -rf "$PARENT/KiriKit"
           else
@@ -142,6 +165,22 @@ jobs:
             test -d "Vendor/$fw.xcframework" || { echo "::error::Missing Vendor/$fw.xcframework"; exit 1; }
           done
 
+      - name: Save Vendor frameworks cache immediately
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            Vendor/ShioriFFmpeg.xcframework
+            Vendor/ShioriKrkr.xcframework
+            Vendor/ShioriSiglus.xcframework
+            Vendor/ShioriVPX.xcframework
+            Vendor/RenPy7.xcframework
+            Vendor/RenPy8.xcframework
+            Vendor/RenPy7Base
+            Vendor/RenPy8Base
+            Vendor/renios
+          key: ${{ steps.vendor-cache.outputs.cache-primary-key }}
+
       - name: Generate Xcode project
         run: |
           xcodegen generate --spec project.yml
@@ -152,6 +191,7 @@ jobs:
           xcodebuild \
             -project Shiori.xcodeproj \
             -scheme Shiori \
+            -scmProvider system \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -configuration Release \
@@ -203,3 +243,8 @@ jobs:
           name: Shiori-VNDB-unsigned-IPA
           path: Shiori-unsigned.ipa
           if-no-files-found: error
+
+      - name: Clean up GitHub auth header
+        if: always()
+        run: |
+          git config --global --unset-all "http.https://github.com/.extraheader" || true
