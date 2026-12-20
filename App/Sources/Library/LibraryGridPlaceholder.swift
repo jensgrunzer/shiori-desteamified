@@ -15,7 +15,7 @@ struct LibraryGridPlaceholder: View {
         Group {
             switch section {
             case .visualNovels:
-                if steam.loadingLibrary {
+                if steam.isLoadingLibrary {
                     ProgressView("Loading Library")
                 } else if let error = steam.libraryError {
                     ContentUnavailableView {

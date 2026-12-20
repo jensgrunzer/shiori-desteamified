@@ -200,7 +200,7 @@ final class GameLibrary {
         try encoder.encode(record)
     }
 
-    nonisolated static func decodeRecord(_ data: Data) throws -> GameRecord {
+    static func decodeRecord(_ data: Data) throws -> GameRecord {
         try decoder.decode(GameRecord.self, from: data)
     }
 

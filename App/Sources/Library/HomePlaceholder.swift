@@ -11,7 +11,7 @@ struct HomePlaceholder: View {
     @Environment(ShellModel.self) private var shell
 
     var body: some View {
-        if steam.loadingLibrary {
+        if steam.isLoadingLibrary {
             ProgressView("Loading Library")
         } else if let error = steam.libraryError {
             ContentUnavailableView {
