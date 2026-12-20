@@ -1,0 +1,262 @@
+name: iOS Device IPA (Shiori VNDB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      cache_salt:
+        description: "Bump (e.g. v2) to force rebuilding cached Vendor frameworks"
+        type: string
+        default: "v1"
+
+permissions:
+  contents: read
+
+env:
+  GIT_TERMINAL_PROMPT: "0"
+
+jobs:
+  build-ios-device:
+    runs-on: xcode-27
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout shiori-desteamified
+        uses: actions/checkout@v4
+
+      - name: Configure optional GitHub read token
+        env:
+          PUBLIC_GIT_TOKEN: ${{ secrets.PUBLIC_GIT_TOKEN }}
+        run: |
+          if [ -n "$PUBLIC_GIT_TOKEN" ]; then
+            echo "PUBLIC_GIT_TOKEN=$PUBLIC_GIT_TOKEN" >> "$GITHUB_ENV"
+            git config --global --replace-all credential.https://github.com.helper ""
+            git config --global --add credential.https://github.com.helper \
+              '!f() { printf "username=x-access-token\npassword=%s\n" "$PUBLIC_GIT_TOKEN"; }; f'
+          fi
+
+      - name: Select Xcode 27
+        run: |
+          LATEST=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$LATEST" ]; then
+            LATEST=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          DEV_DIR="$LATEST/Contents/Developer"
+          echo "Using $DEV_DIR"
+          sudo xcode-select -s "$DEV_DIR"
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          echo "DEVELOPER_DIR_OVERRIDE=$DEV_DIR" >> "$GITHUB_ENV"
+
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install build tools
+        run: |
+          brew install xcodegen xcbeautify cmake ninja bison
+
+      - name: Install Rust iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Restore cached Vendor frameworks
+        id: vendor-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            Vendor/ShioriFFmpeg.xcframework
+            Vendor/ShioriKrkr.xcframework
+            Vendor/ShioriSiglus.xcframework
+            Vendor/ShioriVPX.xcframework
+            Vendor/RenPy7.xcframework
+            Vendor/RenPy8.xcframework
+            Vendor/RenPy7Base
+            Vendor/RenPy8Base
+            Vendor/renios
+          key: shiori-vendor-ios-${{ inputs.cache_salt }}-${{ hashFiles('Scripts/ffmpeg/**', 'Scripts/build-renpy-runtimes.sh', 'Scripts/fetch-renios.sh') }}
+          restore-keys: |
+            shiori-vendor-ios-${{ inputs.cache_salt }}-
+            shiori-vendor-ios-
+
+      - name: Build FFmpeg (ShioriFFmpeg.xcframework)
+        run: |
+          set -euo pipefail
+          if [ -d "Vendor/ShioriFFmpeg.xcframework" ]; then
+            echo "Cached: Vendor/ShioriFFmpeg.xcframework"
+            exit 0
+          fi
+          ./Scripts/ffmpeg/fetch-ffmpeg.sh
+          ./Scripts/ffmpeg/build-ios-ffmpeg.sh
+          test -d Vendor/ShioriFFmpeg.xcframework
+
+      - name: Build Ren'Py runtimes (RenPy7, RenPy8, MetalANGLE)
+        run: |
+          set -euo pipefail
+          if [ -d "Vendor/RenPy8.xcframework" ] && \
+             [ -d "Vendor/RenPy7.xcframework" ] && \
+             [ -d "Vendor/RenPy8Base" ] && \
+             [ -d "Vendor/RenPy7Base" ] && \
+             [ -d "Vendor/renios/MetalANGLE.xcframework" ]; then
+            echo "Cached: Ren'Py runtimes"
+            exit 0
+          fi
+          ./Scripts/build-renpy-runtimes.sh
+          rm -rf Vendor/build Vendor/renios7
+          test -d Vendor/RenPy8.xcframework
+          test -d Vendor/RenPy7.xcframework
+          test -d Vendor/renios/MetalANGLE.xcframework
+
+      - name: Build sibling engine frameworks (KiriKit, SiglusKit, LucaKit)
+        run: |
+          set -euo pipefail
+          PARENT="$(dirname "$GITHUB_WORKSPACE")"
+          mkdir -p Vendor
+
+          # Shiori's scripts expect a sibling directory named "shiori".
+          ln -sfn "$GITHUB_WORKSPACE" "$PARENT/shiori"
+
+          # Note: ArtemisKit and CatSystemKit are pure Swift/Metal packages with no
+          # Vendor/*.xcframework build step; xcodebuild resolves them via SwiftPM below.
+
+          if [ ! -d "Vendor/ShioriKrkr.xcframework" ]; then
+            echo "=== Building KiriKit (ShioriKrkr.xcframework) ==="
+            if [ ! -f "$GITHUB_WORKSPACE/Vendor/ffmpeg/configure" ]; then
+              ./Scripts/ffmpeg/fetch-ffmpeg.sh
+            fi
+            git clone --depth 1 https://github.com/OWCramer/KiriKit.git "$PARENT/KiriKit"
+
+            MIRROR="https://github.com/jensgrunzer/krkrsdl3.git"
+            FETCH_SH="$PARENT/KiriKit/Scripts/krkr2/fetch.sh"
+
+            # Keep selected Xcode 26 active and point directly to the .git mirror (no trailing slash / redirect).
+            sed -i '' "s|export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer|export DEVELOPER_DIR=\"\${DEVELOPER_DIR_OVERRIDE:-\${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}}\"|" "$FETCH_SH"
+            sed -i '' "s|^KRKRSDL3_URL=.*|KRKRSDL3_URL=$MIRROR|" "$FETCH_SH"
+
+            # If the mirror was uploaded as a single snapshot commit, update KRKRSDL3_COMMIT to HEAD.
+            TMP_CHECK="$(mktemp -d)"
+            if ! (git -C "$TMP_CHECK" init -q && git -C "$TMP_CHECK" fetch -q --depth 1 "$MIRROR" "358b0469bd41ffd2fc8cc08bcaa1e205e817aff9" 2>/dev/null); then
+              HEAD_SHA="$(git ls-remote "$MIRROR" HEAD | awk '{print $1}')"
+              test -n "$HEAD_SHA" || { echo "::error::Failed to resolve HEAD commit from $MIRROR"; exit 1; }
+              sed -i '' "s|^KRKRSDL3_COMMIT=.*|KRKRSDL3_COMMIT=$HEAD_SHA|" "$FETCH_SH"
+            fi
+            rm -rf "$TMP_CHECK"
+
+            (cd "$PARENT/KiriKit" && SHIORI_FFMPEG="$GITHUB_WORKSPACE" ./Scripts/krkr2/fetch.sh && SHIORI_FFMPEG="$GITHUB_WORKSPACE" ./Scripts/krkr2/build-framework.sh)
+            cp -R "$PARENT/KiriKit/Vendor/ShioriKrkr.xcframework" Vendor/
+            rm -rf "$PARENT/KiriKit"
+          else
+            echo "Cached: Vendor/ShioriKrkr.xcframework"
+          fi
+
+          if [ ! -d "Vendor/ShioriSiglus.xcframework" ]; then
+            echo "=== Building SiglusKit (ShioriSiglus.xcframework) ==="
+            git clone --depth 1 https://github.com/OWCramer/SiglusKit.git "$PARENT/SiglusKit"
+            (cd "$PARENT/SiglusKit" && ./Scripts/siglus/fetch-siglus.sh && ./Scripts/siglus/build-ios-framework.sh)
+            cp -R "$PARENT/SiglusKit/Vendor/ShioriSiglus.xcframework" Vendor/
+            rm -rf "$PARENT/SiglusKit"
+          else
+            echo "Cached: Vendor/ShioriSiglus.xcframework"
+          fi
+
+          if [ ! -d "Vendor/ShioriVPX.xcframework" ]; then
+            echo "=== Building LucaKit (ShioriVPX.xcframework) ==="
+            git clone --depth 1 https://github.com/OWCramer/LucaKit.git "$PARENT/LucaKit"
+            (cd "$PARENT/LucaKit" && ./Scripts/luca/fetch-vpx.sh && ./Scripts/luca/build-ios-vpx.sh)
+            cp -R "$PARENT/LucaKit/Vendor/ShioriVPX.xcframework" Vendor/
+            rm -rf "$PARENT/LucaKit"
+          else
+            echo "Cached: Vendor/ShioriVPX.xcframework"
+          fi
+
+          # Clean up intermediate FFmpeg build trees only after all sibling frameworks are built.
+          rm -rf Vendor/ffmpeg build/ffmpeg build/ffmpeg-macos
+
+          # Ensure PrivacyInfo.xcprivacy is copied into ShioriKrkr and ShioriSiglus too.
+          ./Scripts/add-privacy-manifests.sh
+
+          for fw in ShioriFFmpeg ShioriKrkr ShioriSiglus ShioriVPX RenPy7 RenPy8; do
+            test -d "Vendor/$fw.xcframework" || { echo "::error::Missing Vendor/$fw.xcframework"; exit 1; }
+          done
+
+      - name: Save Vendor frameworks cache immediately
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            Vendor/ShioriFFmpeg.xcframework
+            Vendor/ShioriKrkr.xcframework
+            Vendor/ShioriSiglus.xcframework
+            Vendor/ShioriVPX.xcframework
+            Vendor/RenPy7.xcframework
+            Vendor/RenPy8.xcframework
+            Vendor/RenPy7Base
+            Vendor/RenPy8Base
+            Vendor/renios
+          key: ${{ steps.vendor-cache.outputs.cache-primary-key }}
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate --spec project.yml
+
+      - name: Build iOS device app
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Shiori.xcodeproj \
+            -scheme Shiori \
+            -scmProvider system \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            -derivedDataPath build-device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee /tmp/xcodebuild.log | xcbeautify || {
+              echo "::group::Last 100 lines of raw xcodebuild log"
+              tail -n 100 /tmp/xcodebuild.log
+              echo "::endgroup::"
+              exit 1
+            }
+
+      - name: Locate device .app
+        run: |
+          APP_PATH=$(find build-device \
+            -type d \
+            -name "Shiori.app" \
+            -path "*iphoneos*" \
+            -print -quit)
+
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::Shiori.app was not found."
+            exit 1
+          fi
+
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+          echo "Found: $APP_PATH"
+
+      - name: Verify device architecture
+        run: |
+          file "$APP_PATH/Shiori"
+          if ! file "$APP_PATH/Shiori" | grep -q "arm64"; then
+            echo "::error::Shiori binary is not an arm64 iOS device binary."
+            exit 1
+          fi
+
+      - name: Create unsigned IPA
+        run: |
+          rm -rf ipa Shiori-unsigned.ipa
+          mkdir -p ipa/Payload
+          cp -R "$APP_PATH" ipa/Payload/Shiori.app
+
+          cd ipa
+          zip -r -y -q "$GITHUB_WORKSPACE/Shiori-unsigned.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
+
+          ls -lh Shiori-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shiori-VNDB-unsigned-IPA
+          path: Shiori-unsigned.ipa
+          if-no-files-found: error

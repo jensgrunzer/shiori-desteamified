@@ -32,8 +32,8 @@ packages:
     url: https://github.com/OWCramer/LucaKit.git
     from: "0.1.0"
   CatSystemKit:
-    url: https://github.com/OWCramer/CatSystemKit.git
-    from: "0.1.0"
+    url: https://github.com/jensgrunzer/CatSystemKit
+    branch: main
 targets:
   Shiori:
     type: application
