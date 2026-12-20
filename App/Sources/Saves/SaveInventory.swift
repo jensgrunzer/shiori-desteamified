@@ -58,7 +58,7 @@ struct SaveInventory: Codable, Equatable, Sendable {
         case "artemis":
             // The game's own save files (`save.dat`, `autosave.dat`, numbered ones); not
             // `system.dat` (settings) or Shiori's `global.json` and `read.json`.
-            return lower.hasSuffix(".dat") && lower != "system.dat"
+            return lower.hasSuffix(".dat") && lower != "system.dat" && lower != "saveg.dat" && lower != "aread.dat"
         case "kirikiri":
             // KAG's numbered saves (`data0.kdt`, `data12.bmp` with its thumbnail); not the
             // system files `datasc.ksd` and `datasu.ksd`.

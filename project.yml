@@ -20,8 +20,8 @@ packages:
   SteamKit:
     path: Packages/SteamKit
   ArtemisKit:
-    url: https://github.com/OWCramer/ArtemisKit.git
-    from: "0.1.0"
+    url: https://github.com/jensgrunzer/ArtemisKit.git
+    branch: main
   SiglusKit:
     url: https://github.com/OWCramer/SiglusKit.git
     from: "0.1.0"

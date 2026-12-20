@@ -449,6 +449,7 @@ static void RequestSteadyFrameRate(void) {
 
 #if !TARGET_OS_TV
 static BOOL keyboardDismissedByUser = NO;
+static BOOL suppressKeyboardHideReset = NO;
 
 static UITextField *FindTextField(UIView *root) {
     if ([root isKindOfClass:UITextField.class]) return (UITextField *)root;
@@ -473,8 +474,12 @@ static UITextField *FindTextField(UIView *root) {
 
 - (void)hideKeyboard:(id)sender {
     keyboardDismissedByUser = YES;
+    suppressKeyboardHideReset = YES;
     UIWindow *w = gameWindow;
     [w endEditing:YES];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        suppressKeyboardHideReset = NO;
+    });
 }
 
 - (void)submitReturn:(id)sender {
@@ -484,17 +489,70 @@ static UITextField *FindTextField(UIView *root) {
 
 @end
 
+static BOOL AttachKeyboardToolbar(UITextField *field, CGFloat width) {
+    if (!field) return NO;
+    BOOL changed = NO;
+    if (!field.inputAccessoryView) {
+        UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, MAX(width, 320), 44)];
+        bar.barStyle = UIBarStyleBlack;
+        UIBarButtonItem *hide = [[UIBarButtonItem alloc] initWithTitle:@"Hide Keyboard"
+                                                                 style:UIBarButtonItemStylePlain
+                                                                target:[ShioriKeyboardToolbar shared]
+                                                                action:@selector(hideKeyboard:)];
+        UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                                                              target:nil
+                                                                              action:nil];
+        UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"Enter"
+                                                                 style:UIBarButtonItemStyleDone
+                                                                target:[ShioriKeyboardToolbar shared]
+                                                                action:@selector(submitReturn:)];
+        bar.items = @[hide, flex, done];
+        field.inputAccessoryView = bar;
+        changed = YES;
+    }
+    if (field.inputAssistantItem.trailingBarButtonGroups.count == 0) {
+        UIBarButtonItem *aHide = [[UIBarButtonItem alloc] initWithTitle:@"Hide Keyboard"
+                                                                  style:UIBarButtonItemStylePlain
+                                                                 target:[ShioriKeyboardToolbar shared]
+                                                                 action:@selector(hideKeyboard:)];
+        UIBarButtonItem *aDone = [[UIBarButtonItem alloc] initWithTitle:@"Enter"
+                                                                  style:UIBarButtonItemStyleDone
+                                                                 target:[ShioriKeyboardToolbar shared]
+                                                                 action:@selector(submitReturn:)];
+        UIBarButtonItemGroup *group = [[UIBarButtonItemGroup alloc] initWithBarButtonItems:@[aHide, aDone]
+                                                                        representativeItem:nil];
+        field.inputAssistantItem.trailingBarButtonGroups = @[group];
+        changed = YES;
+    }
+    return changed;
+}
+
 static void InstallKeyboardDismissToolbar(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        Class view = RuntimeClass("SDL_uikitview");
+        Class controller = RuntimeClass("SDL_uikitviewcontroller");
         SEL showSel = NSSelectorFromString(@"showKeyboard");
-        Method showMethod = view ? class_getInstanceMethod(view, showSel) : NULL;
+        Method showMethod = controller ? class_getInstanceMethod(controller, showSel) : NULL;
         if (showMethod) {
             IMP origShow = method_getImplementation(showMethod);
-            method_setImplementation(showMethod, imp_implementationWithBlock(^(UIView *self) {
+            method_setImplementation(showMethod, imp_implementationWithBlock(^(UIViewController *self) {
                 if (keyboardDismissedByUser) return;
+                UITextField *field = nil;
+                @try {
+                    id tf = [self valueForKey:@"textField"];
+                    if ([tf isKindOfClass:UITextField.class]) field = (UITextField *)tf;
+                } @catch (NSException *exception) {}
+                if (field) AttachKeyboardToolbar(field, self.isViewLoaded ? self.view.bounds.size.width : 320);
                 ((void (*)(id, SEL))origShow)(self, showSel);
+            }));
+        }
+        SEL hideSel = NSSelectorFromString(@"hideKeyboard");
+        Method hideMethod = controller ? class_getInstanceMethod(controller, hideSel) : NULL;
+        if (hideMethod) {
+            IMP origHide = method_getImplementation(hideMethod);
+            method_setImplementation(hideMethod, imp_implementationWithBlock(^(UIViewController *self) {
+                ((void (*)(id, SEL))origHide)(self, hideSel);
+                if (!suppressKeyboardHideReset) keyboardDismissedByUser = NO;
             }));
         }
 
@@ -509,23 +567,9 @@ static void InstallKeyboardDismissToolbar(void) {
                 return;
             }
             UITextField *field = FindTextField(w);
-            if (!field || field.inputAccessoryView) return;
-            UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, w.bounds.size.width, 44)];
-            bar.barStyle = UIBarStyleBlack;
-            UIBarButtonItem *hide = [[UIBarButtonItem alloc] initWithTitle:@"Hide Keyboard"
-                                                                     style:UIBarButtonItemStylePlain
-                                                                    target:[ShioriKeyboardToolbar shared]
-                                                                    action:@selector(hideKeyboard:)];
-            UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
-                                                                                  target:nil
-                                                                                  action:nil];
-            UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"Enter"
-                                                                     style:UIBarButtonItemStyleDone
-                                                                    target:[ShioriKeyboardToolbar shared]
-                                                                    action:@selector(submitReturn:)];
-            bar.items = @[hide, flex, done];
-            field.inputAccessoryView = bar;
-            [field reloadInputViews];
+            if (AttachKeyboardToolbar(field, w.bounds.size.width)) {
+                [field reloadInputViews];
+            }
         }];
     });
 }
@@ -576,9 +620,6 @@ static void FilterMultiFingerTouches(void) {
                     return;
                 }
                 if (began) {
-#if !TARGET_OS_TV
-                    keyboardDismissedByUser = NO;
-#endif
                     [forwardedTouches unionSet:touches];
                 }
                 if (finishing) [forwardedTouches minusSet:touches];
