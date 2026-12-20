@@ -22,7 +22,7 @@ jobs:
     steps:
       - name: Checkout shiori-desteamified
         uses: actions/checkout@v4
-        
+
       - name: Configure optional GitHub read token
         env:
           PUBLIC_GIT_TOKEN: ${{ secrets.PUBLIC_GIT_TOKEN }}
@@ -77,7 +77,7 @@ jobs:
             Vendor/RenPy7Base
             Vendor/RenPy8Base
             Vendor/renios
-          key: shiori-vendor-ios-${{ inputs.cache_salt }}-${{ hashFiles('Scripts/ffmpeg/**', 'Scripts/build-renpy-runtimes.sh', 'Scripts/fetch-renios.sh', 'project.yml') }}
+          key: shiori-vendor-ios-${{ inputs.cache_salt }}-${{ hashFiles('Scripts/ffmpeg/**', 'Scripts/build-renpy-runtimes.sh', 'Scripts/fetch-renios.sh') }}
           restore-keys: |
             shiori-vendor-ios-${{ inputs.cache_salt }}-
             shiori-vendor-ios-
@@ -91,7 +91,6 @@ jobs:
           fi
           ./Scripts/ffmpeg/fetch-ffmpeg.sh
           ./Scripts/ffmpeg/build-ios-ffmpeg.sh
-          rm -rf Vendor/ffmpeg build/ffmpeg
           test -d Vendor/ShioriFFmpeg.xcframework
 
       - name: Build Ren'Py runtimes (RenPy7, RenPy8, MetalANGLE)
@@ -125,6 +124,9 @@ jobs:
 
           if [ ! -d "Vendor/ShioriKrkr.xcframework" ]; then
             echo "=== Building KiriKit (ShioriKrkr.xcframework) ==="
+            if [ ! -f "$GITHUB_WORKSPACE/Vendor/ffmpeg/configure" ]; then
+              ./Scripts/ffmpeg/fetch-ffmpeg.sh
+            fi
             git clone --depth 1 https://github.com/OWCramer/KiriKit.git "$PARENT/KiriKit"
 
             MIRROR="https://github.com/jensgrunzer/krkrsdl3.git"
@@ -138,6 +140,7 @@ jobs:
             TMP_CHECK="$(mktemp -d)"
             if ! (git -C "$TMP_CHECK" init -q && git -C "$TMP_CHECK" fetch -q --depth 1 "$MIRROR" "358b0469bd41ffd2fc8cc08bcaa1e205e817aff9" 2>/dev/null); then
               HEAD_SHA="$(git ls-remote "$MIRROR" HEAD | awk '{print $1}')"
+              test -n "$HEAD_SHA" || { echo "::error::Failed to resolve HEAD commit from $MIRROR"; exit 1; }
               sed -i '' "s|^KRKRSDL3_COMMIT=.*|KRKRSDL3_COMMIT=$HEAD_SHA|" "$FETCH_SH"
             fi
             rm -rf "$TMP_CHECK"
@@ -148,7 +151,7 @@ jobs:
           else
             echo "Cached: Vendor/ShioriKrkr.xcframework"
           fi
-          
+
           if [ ! -d "Vendor/ShioriSiglus.xcframework" ]; then
             echo "=== Building SiglusKit (ShioriSiglus.xcframework) ==="
             git clone --depth 1 https://github.com/OWCramer/SiglusKit.git "$PARENT/SiglusKit"
@@ -168,6 +171,12 @@ jobs:
           else
             echo "Cached: Vendor/ShioriVPX.xcframework"
           fi
+
+          # Clean up intermediate FFmpeg build trees only after all sibling frameworks are built.
+          rm -rf Vendor/ffmpeg build/ffmpeg build/ffmpeg-macos
+
+          # Ensure PrivacyInfo.xcprivacy is copied into ShioriKrkr and ShioriSiglus too.
+          ./Scripts/add-privacy-manifests.sh
 
           for fw in ShioriFFmpeg ShioriKrkr ShioriSiglus ShioriVPX RenPy7 RenPy8; do
             test -d "Vendor/$fw.xcframework" || { echo "::error::Missing Vendor/$fw.xcframework"; exit 1; }
@@ -207,7 +216,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build | xcbeautify
+            build 2>&1 | tee /tmp/xcodebuild.log | xcbeautify || {
+              echo "::group::Last 100 lines of raw xcodebuild log"
+              tail -n 100 /tmp/xcodebuild.log
+              echo "::endgroup::"
+              exit 1
+            }
 
       - name: Locate device .app
         run: |
