@@ -40,7 +40,9 @@ struct SavesSection: View {
                     }
                 }
             }
-            steamCloudRow
+            if !LocalGameID.isLocal(appID) {
+                steamCloudRow
+            }
             GamePageRow {
                 Button(action: syncNow) {
                     HStack {

@@ -11,6 +11,7 @@ struct GamePageDialogs: ViewModifier {
     let game: LibraryGame
     let model: GamePageModel
     @Environment(GameLibrary.self) private var games
+    @Environment(VNDBAccountStore.self) private var vndb
     @Environment(PatchInstaller.self) private var patchInstaller
 
     private var folder: URL { games.folder(appID: game.appID, name: game.name) }
@@ -44,6 +45,9 @@ struct GamePageDialogs: ViewModifier {
         model.pendingBranch = nil
     }
 
-    private func delete() { games.delete(appID: game.appID, name: game.name) }
+    private func delete() {
+        games.delete(appID: game.appID, name: game.name)
+        if LocalGameID.isLocal(game.appID) { vndb.removeLocalGame(appID: game.appID) }
+    }
 }
 #endif

@@ -12,6 +12,7 @@ import SwiftUI
 /// Name switches to the account form (with Steam Guard) for anyone with only this device.
 /// The QR code comes first on every visit: the choice isn't remembered.
 struct SignInScreen: View {
+    var onDismiss: (() -> Void)? = nil
     @Environment(SteamModel.self) private var steam
     @State private var size: CGSize = .zero
     @State private var method: SignInMethod = SignInPreview.method ?? .qr
@@ -64,6 +65,16 @@ struct SignInScreen: View {
             if method == .qr, case .idle = signIn { startQR() }
         }
         // Leaving with a QR code up (signed in some other way): stop asking Steam about it.
+        .overlay(alignment: .topTrailing) {
+            if let onDismiss {
+                Button("Cancel", action: onDismiss)
+                    .buttonStyle(.bordered)
+                    .padding()
+            }
+        }
+        .onChange(of: steam.isLoggedOn) { _, loggedOn in
+            if loggedOn { onDismiss?() }
+        }
         .onDisappear {
             if method == .qr, case .qr = steam.signIn { steam.cancelSignIn() }
         }

@@ -24,6 +24,7 @@ final class GamePageModel {
     /// A Steam version picked for a game that's already (partly) downloaded, awaiting confirmation.
     var pendingBranch: String?
     var choosingArtwork = false
+    var linkingVNDB = false
     var browsingArchives = false
     /// Ren'Py's Phone Layout for this game (synced through `SyncedPreferences`).
     private(set) var phoneLayout: Bool

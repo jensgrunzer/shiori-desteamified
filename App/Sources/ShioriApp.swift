@@ -19,6 +19,7 @@ struct ShioriApp: App {
     @State private var compatibility = CompatibilityStore()
     @State private var patchList = PatchListStore()
     @State private var patchInstaller: PatchInstaller
+    @State private var vndb: VNDBAccountStore
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -43,7 +44,11 @@ struct ShioriApp: App {
         images.diskStorage.config.sizeLimit = 512 << 20
         images.diskStorage.config.expiration = .days(30)
         let steam = SteamModel()
+        let vndb = VNDBAccountStore()
+        vndb.onLibraryChanged = { [weak steam] items in steam?.localLibrary = items }
+        steam.localLibrary = vndb.libraryGames
         _steam = State(initialValue: steam)
+        _vndb = State(initialValue: vndb)
         let games = GameLibrary(session: steam.session)
         games.libraryEntry = { [weak steam] appID in steam?.library.first { $0.appID == appID } }
         let patchInstaller = PatchInstaller()
@@ -70,6 +75,7 @@ struct ShioriApp: App {
                 .environment(patchList)
                 .environment(patchInstaller)
                 .environment(steam.artwork)
+                .environment(vndb)
                 .task { if !Self.screenshotLibrary { await games.syncAllSaves() } }
                 // Saves a game was left with (force quit, crash, background time ran out) go up
                 // to Steam Cloud first thing once signed in.
@@ -84,7 +90,7 @@ struct ShioriApp: App {
                 // launcher can say what's playable before anything is downloaded.
                 .task(id: "\(steam.library.count)-\(steam.isLoggedOn)-\(curation.added.count)") {
                     guard steam.isLoggedOn else { return }
-                    engineScans.scan(steam.library.filter { curation.isVisualNovel($0) && !games.isOnDevice($0.appID) }.map(\.appID))
+                    engineScans.scan(steam.library.filter { !LocalGameID.isLocal($0.appID) && curation.isVisualNovel($0) && !games.isOnDevice($0.appID) }.map(\.appID))
                 }
                 // Collections: suggested again whenever the games they're drawn from change, and
                 // looked up on VNDB (cached) for the Visual Novels tab's games.
@@ -120,7 +126,10 @@ struct ShioriApp: App {
                 steam.artwork.reload()
                 PlayHistory.shared.reload()
                 SyncedPreferences.reload()
-                if old == .background { Task { await steam.adoptSyncedSession() } }
+                if old == .background {
+                    vndb.reloadFromDiskAndKeychain()
+                    Task { await steam.adoptSyncedSession() }
+                }
                 if old == .background { shiori_renpy_will_enter_foreground() }
                 #if os(tvOS)
                 if old == .background, steam.isLoggedOn, shiori_renpy_is_running() == 0 { games.restoreClearedGames() }
@@ -155,7 +164,7 @@ extension ShioriApp {
     }
 
     private var visualNovelIDs: [UInt32] {
-        steam.library.filter { curation.isVisualNovel($0) }.map(\.appID)
+        steam.library.filter { !LocalGameID.isLocal($0.appID) && curation.isVisualNovel($0) }.map(\.appID)
     }
 }
 
@@ -285,7 +294,7 @@ struct RootView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if (steam.isLoggedOn || steam.hasStoredSession || Self.previewLibrary) && !Self.screenshotSignIn {
+        if !Self.screenshotSignIn {
             #if os(tvOS)
             // Apple TV has its own library (design A, Phase 15), the same for remote and pad.
             TVHomeView()

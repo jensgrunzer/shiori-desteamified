@@ -46,6 +46,7 @@ struct GamePageMoreMenu: View {
     @ViewBuilder private func items(_ state: GamePageMenuButton.State) -> some View {
         Button(state.isVisualNovel ? "Remove from Visual Novels" : "Add to Visual Novels",
                systemImage: state.isVisualNovel ? "eye.slash" : "plus.circle", action: toggleVisualNovel)
+        Button("Link VNDB Entry…", systemImage: "link", action: linkVNDB)
         Button("Change Artwork…", systemImage: "photo.on.rectangle", action: changeArtwork)
         if let branches = game.branches, branches.count > 1 {
             Picker(selection: Binding(get: { state.branch }, set: chooseBranch)) {
@@ -61,7 +62,7 @@ struct GamePageMoreMenu: View {
             }
             .pickerStyle(.menu)
         }
-        if state.installedEngine == nil {
+        if state.installedEngine == nil, !LocalGameID.isLocal(appID) {
             Button("Check Engine Again", systemImage: "magnifyingglass", action: checkEngine)
                 .disabled(!state.isLoggedOn)
         }
@@ -78,20 +79,23 @@ struct GamePageMoreMenu: View {
             if state.installedEngine == "artemis" {
                 Button("Browse Archives", systemImage: "archivebox", action: browseArchives)
             }
-            Button("Verify Files", systemImage: "checkmark.shield", action: verify)
+            if !LocalGameID.isLocal(appID) {
+                Button("Verify Files", systemImage: "checkmark.shield", action: verify)
+            }
             Button("Import Patch…", systemImage: "square.and.arrow.down", action: importPatch)
             Button("Open Folder in Files", systemImage: "folder", action: openFolder)
             if state.hasPatches {
                 Button("Remove All Patches", systemImage: "arrow.uturn.backward", action: removePatches)
             }
             Divider()
-            Button("Delete Download", systemImage: "trash", role: .destructive, action: delete)
+            Button(LocalGameID.isLocal(appID) ? "Delete Game" : "Delete Download", systemImage: "trash", role: .destructive, action: delete)
         } else if state.hasPartialDownload {
             Button("Delete Partial Download", systemImage: "trash", role: .destructive, action: delete)
         }
     }
 
     private func toggleVisualNovel() { curation.toggle(game) }
+    private func linkVNDB() { model.linkingVNDB = true }
     private func changeArtwork() { model.choosingArtwork = true }
     private func checkEngine() { engineScans.scan([appID], force: true) }
     private func setPhoneLayout(_ on: Bool) { model.setPhoneLayout(on) }

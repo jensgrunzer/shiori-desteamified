@@ -15,6 +15,7 @@ struct GamePagePlaySections: View {
 
     var body: some View {
         GamePageNotices(game: game, model: model)
+        VNDBSection(game: game, model: model)
         if let record {
             SavesSection(game: game, record: record)
             PatchesSection(game: game, model: model)

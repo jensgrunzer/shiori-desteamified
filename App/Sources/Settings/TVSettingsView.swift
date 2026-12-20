@@ -30,12 +30,14 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Steam account") {
+                Section("Steam account (Optional)") {
                     if let name = steam.accountName {
                         LabeledContent("Signed in as", value: name)
+                        LabeledContent("Games in library", value: "\(steam.library.count)")
+                        Button("Sign out", role: .destructive) { confirmingSignOut = true }
+                    } else {
+                        LabeledContent("Status", value: "Not signed in")
                     }
-                    LabeledContent("Games in library", value: "\(steam.library.count)")
-                    Button("Sign out", role: .destructive) { confirmingSignOut = true }
                 }
 
                 Section {

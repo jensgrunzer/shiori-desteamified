@@ -21,8 +21,14 @@ final class SteamModel {
 
     private(set) var state: SessionState = .signedOut
     private(set) var signIn: SignIn = .idle
-    /// Owned games, from the on-disk cache until Steam answers, with picked artwork applied.
-    var library: [LibraryGame] { steamLibrary.map(artwork.apply) }
+    /// Local disk / VNDB-first games, merged ahead of any optional Steam games.
+    var localLibrary: [LibraryGame] = []
+    /// Local games plus optional Steam-owned games, with picked artwork applied.
+    var library: [LibraryGame] {
+        let localIDs = Set(localLibrary.map(\.appID))
+        let steamOnly = steamLibrary.filter { !localIDs.contains($0.appID) }
+        return (localLibrary + steamOnly).map(artwork.apply)
+    }
     /// Owned games as Steam describes them.
     private var steamLibrary: [LibraryGame] = LibraryCache.load()
     /// Alternate artwork picked from SteamGridDB.

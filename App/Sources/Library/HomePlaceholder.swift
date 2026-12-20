@@ -8,6 +8,10 @@ import SwiftUI
 /// What Home says with nothing to show.
 struct HomePlaceholder: View {
     @Environment(SteamModel.self) private var steam
+    @Environment(GameLibrary.self) private var games
+    @Environment(VNDBAccountStore.self) private var vndb
+    @Environment(LibraryCuration.self) private var curation
+    @State private var showingAdd = false
 
     var body: some View {
         if steam.isLoadingLibrary, steam.library.isEmpty {
@@ -22,8 +26,21 @@ struct HomePlaceholder: View {
             ContentUnavailableView("No Visual Novels", systemImage: "books.vertical",
                                    description: Text("Tap + to add games."))
         } else {
-            ContentUnavailableView("No Games", systemImage: "books.vertical",
-                                   description: steam.offlineReason.map { Text($0) })
+            ContentUnavailableView {
+                Label("No Games Yet", systemImage: "books.vertical")
+            } description: {
+                Text("Add a game folder or .zip from Files, or optionally sign in to Steam in Settings.")
+            } actions: {
+                Button("Add Game from Files", systemImage: "folder.badge.plus") { showingAdd = true }
+                    .buttonStyle(.borderedProminent)
+            }
+            .sheet(isPresented: $showingAdd) {
+                AddVisualNovelView()
+                    .environment(steam)
+                    .environment(games)
+                    .environment(vndb)
+                    .environment(curation)
+            }
         }
     }
 }

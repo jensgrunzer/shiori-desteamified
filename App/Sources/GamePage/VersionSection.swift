@@ -82,13 +82,13 @@ struct VersionSection: View {
                     }
                 }
             }
-            if record == nil {
+            if record == nil, !LocalGameID.isLocal(appID) {
                 GamePageRow {
                     Button("Check Engine Again", systemImage: "magnifyingglass", action: checkEngine)
                         .disabled(!steam.isLoggedOn || engineScans.scanning == appID)
                 }
             }
-            GamePageValueRow(title: "Store", value: "Steam")
+            GamePageValueRow(title: "Source", value: LocalGameID.isLocal(appID) ? "Local Disk" : "Steam")
         }
         .onAppear(perform: load)
         .task(id: record?.name) {

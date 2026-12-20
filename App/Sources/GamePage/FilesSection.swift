@@ -16,14 +16,16 @@ struct FilesSection: View {
 
     private var appID: UInt32 { game.appID }
     private var folder: URL { games.folder(appID: appID, name: game.name) }
+    private var isLocal: Bool { LocalGameID.isLocal(appID) }
 
     var body: some View {
         GamePageSection(title: "Files & Storage",
-                        footer: "base holds Steam's files; patch holds your changes.") {
+                        footer: isLocal ? "base holds the game files; patch holds your changes." : "base holds Steam's files; patch holds your changes.") {
             GamePageValueRow(title: "On this \(UIDevice.current.localizedModel)",
                              value: record.sizeBytes.formatted(.byteCount(style: .file)))
-            GamePageValueRow(title: "Downloaded", value: record.installedAt.formatted(date: .abbreviated, time: .omitted),
-                             detail: record.branch.map { "Steam version: \(GameText.branch($0, of: game))" })
+            GamePageValueRow(title: isLocal ? "Added" : "Downloaded",
+                             value: record.installedAt.formatted(date: .abbreviated, time: .omitted),
+                             detail: isLocal ? nil : record.branch.map { "Steam version: \(GameText.branch($0, of: game))" })
             GamePageRow {
                 VStack(alignment: .leading, spacing: 2) {
                     Button("Open in Files", systemImage: "folder", action: openFolder)
@@ -38,9 +40,11 @@ struct FilesSection: View {
                     Button("Browse Archives", systemImage: "archivebox", action: browseArchives)
                 }
             }
-            GamePageRow {
-                Button("Verify Files", systemImage: "checkmark.shield", action: verify)
-                    .disabled(isVerifying)
+            if !isLocal {
+                GamePageRow {
+                    Button("Verify Files", systemImage: "checkmark.shield", action: verify)
+                        .disabled(isVerifying)
+                }
             }
             if let report = games.verifyReports[appID] {
                 GamePageRow {
@@ -48,7 +52,7 @@ struct FilesSection: View {
                 }
             }
             GamePageRow {
-                Button("Delete Download", systemImage: "trash", role: .destructive, action: delete)
+                Button(isLocal ? "Delete Game" : "Delete Download", systemImage: "trash", role: .destructive, action: delete)
             }
         }
     }

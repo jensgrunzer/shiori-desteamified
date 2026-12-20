@@ -19,9 +19,10 @@ struct GamePageActionRow: View {
 
     /// Whether the main action needs Steam (download, resume) while it can't be reached.
     private var showsOfflineNote: Bool {
+        guard !LocalGameID.isLocal(game.appID) else { return false }
         switch games.stage(for: game.appID) {
-        case .notInstalled, .paused, .failed: steam.offlineReason != nil
-        default: false
+        case .notInstalled, .paused, .failed: return steam.offlineReason != nil
+        default: return false
         }
     }
 

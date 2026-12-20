@@ -11,33 +11,45 @@ struct SettingsAccountSection: View {
     @Environment(LibraryCuration.self) private var curation
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingSignOut = false
+    @State private var showingSignIn = false
 
     var body: some View {
-        let visualNovels = steam.library.filter { curation.isVisualNovel($0) }.count
+        let steamGames = steam.library.filter { !LocalGameID.isLocal($0.appID) }
+        let visualNovels = steamGames.filter { curation.isVisualNovel($0) }.count
         Section {
-            HStack(spacing: 14) {
-                let profile = steam.profile.info
-                let name = profile?.personaName ?? steam.accountName ?? "Steam"
-                SteamAvatar(url: profile?.avatar, name: name)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.headline)
-                    if let account = steam.accountName ?? (steam.hasStoredSession ? nil : "Not signed in") {
-                        Text(profile != nil && account != name ? "Steam · \(account)" : "Steam")
+            if steam.isLoggedOn || steam.hasStoredSession {
+                HStack(spacing: 14) {
+                    let profile = steam.profile.info
+                    let name = profile?.personaName ?? steam.accountName ?? "Steam"
+                    SteamAvatar(url: profile?.avatar, name: name)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).font(.headline)
+                        if let account = steam.accountName {
+                            Text(profile != nil && account != name ? "Steam · \(account)" : "Steam")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("\(steamGames.count) games · \(visualNovels) visual novels")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                    Text("\(steam.library.count) games · \(visualNovels) visual novels")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+                Button("Sign Out of Steam", role: .destructive, action: askToSignOut)
+            } else {
+                Button("Sign In to Steam…", systemImage: "person.crop.circle.badge.plus") {
+                    showingSignIn = true
                 }
             }
-            .padding(.vertical, 4)
-            .accessibilityElement(children: .combine)
-            Button("Sign Out of Steam", role: .destructive, action: askToSignOut)
         } header: {
-            Text("Account")
+            Text("Steam (Optional)")
         } footer: {
-            Text("Adult content follows your Steam store preferences.")
+            Text("Optional. Sign in only if you want to download owned Steam games or use Steam Cloud.")
+        }
+        .sheet(isPresented: $showingSignIn) {
+            SignInScreen(onDismiss: { showingSignIn = false })
+                .environment(steam)
         }
         .confirmationDialog("Sign out of Steam?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive, action: signOut)

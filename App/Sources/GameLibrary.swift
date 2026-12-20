@@ -196,6 +196,14 @@ final class GameLibrary {
         )
     }
 
+    nonisolated static func encodeRecord(_ record: GameRecord) throws -> Data {
+        try encoder.encode(record)
+    }
+
+    func registerLocalInstall(_ record: GameRecord) {
+        statuses[record.appID] = .installed(record)
+    }
+
     /// Rebuilds statuses from disk: `game.json` means installed, leftover bookkeeping means paused.
     func scan() {
         let fm = FileManager.default
@@ -207,7 +215,7 @@ final class GameLibrary {
             #if os(iOS)
             // Game files stay out of backups, so a restored or transferred iPhone brings back the
             // folder (game.json, saves, patches) without them: download again, saves kept.
-            if !Self.isScreenshotLibrary,
+            if !Self.isScreenshotLibrary, !LocalGameID.isLocal(record.appID),
                Self.isEmptyFolder(url.deletingLastPathComponent().appendingPathComponent("base", isDirectory: true)) {
                 try? fm.removeItem(at: Self.installsDirectory.appendingPathComponent(String(record.appID), isDirectory: true))
                 statuses[record.appID] = .notInstalled
@@ -304,7 +312,7 @@ final class GameLibrary {
     }
 
     private func startDownload(appID: UInt32, name: String) {
-        guard tasks[appID] == nil else { return }
+        guard !LocalGameID.isLocal(appID), tasks[appID] == nil else { return }
         #if DEBUG
         if fakeDownloads.contains(appID) { return startFakeDownload(appID: appID, name: name) }
         #endif
@@ -493,7 +501,7 @@ final class GameLibrary {
 
     /// Looks up whether the game has Steam Cloud (a read-only app info request).
     func loadSteamCloudSupport(_ appID: UInt32) async {
-        guard steamCloudSupport[appID] == nil, case .loggedOn = await session.state,
+        guard !LocalGameID.isLocal(appID), steamCloudSupport[appID] == nil, case .loggedOn = await session.state,
               let app = try? await session.appInfo([appID]).first else { return }
         // Steam lists the feature as store category 23 ("Steam Cloud"); save rules count too.
         // A quota alone doesn't: Steam gives some games one they never use (Ne no Kami).
@@ -511,7 +519,8 @@ final class GameLibrary {
     }
 
     func isSteamCloudEnabled(_ appID: UInt32) -> Bool {
-        UserDefaults.standard.object(forKey: "steamCloudSaves.\(appID)") as? Bool ?? true
+        if LocalGameID.isLocal(appID) { return false }
+        return UserDefaults.standard.object(forKey: "steamCloudSaves.\(appID)") as? Bool ?? true
     }
 
     func setSteamCloud(_ appID: UInt32, enabled: Bool) {
@@ -525,6 +534,7 @@ final class GameLibrary {
     /// when the game's cloud rules name the save folder. Every Steam Cloud pull and push
     /// checks it, whatever asked (Sync Now, the launcher, the TV page, catch-up, leaving).
     func usesSteamCloud(_ appID: UInt32) -> Bool {
+        if LocalGameID.isLocal(appID) { return false }
         guard case let .installed(record) = statuses[appID] else { return false }
         switch record.engine?.engine {
         case "artemis", "luca", "catsystem2": return false

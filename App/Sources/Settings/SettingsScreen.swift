@@ -19,6 +19,7 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack {
             Form {
+                SettingsVNDBSection()
                 SettingsAccountSection()
                 SettingsStorageSection()
                 Section {

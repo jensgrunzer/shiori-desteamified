@@ -16,6 +16,7 @@ struct GameDetailView: View {
     private let opened: LibraryGame
     @Environment(GameLibrary.self) private var games
     @Environment(SteamModel.self) private var steam
+    @Environment(VNDBAccountStore.self) private var vndb
     @Environment(EngineScanStore.self) private var engineScans
     @Environment(PatchInstaller.self) private var patchInstaller
     @Environment(\.scenePhase) private var scenePhase
@@ -101,6 +102,10 @@ struct GameDetailView: View {
         .sheet(isPresented: $model.choosingArtwork) {
             ArtworkPickerView(appID: appID)
                 .environment(steam.artwork)
+        }
+        .sheet(isPresented: $model.linkingVNDB) {
+            VNDBSearchSheet(game: game)
+                .environment(vndb)
         }
         .fileImporter(isPresented: $model.importingPatch, allowedContentTypes: [.zip, .folder, .item]) { result in
             model.importPatch(result, folder: folder)
@@ -202,6 +207,7 @@ struct GameDetailView: View {
     /// Engine scans for games that don't play as they are (a beta might), and whether the
     /// game uses Steam Cloud at all.
     private func checkGame() async {
+        guard !LocalGameID.isLocal(appID) else { return }
         let unplayable = record.map { Playability($0.engine) != .playable } ?? true
         if unplayable, steam.isLoggedOn { engineScans.scan([appID]) }
         if steam.isLoggedOn { await games.loadSteamCloudSupport(appID) }
