@@ -24,13 +24,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure optional GitHub read token
-        if: ${{ secrets.PUBLIC_GIT_TOKEN != '' }}
         env:
           PUBLIC_GIT_TOKEN: ${{ secrets.PUBLIC_GIT_TOKEN }}
         run: |
-          AUTH_B64="$(printf 'x-access-token:%s' "$PUBLIC_GIT_TOKEN" | base64 | tr -d '\n')"
-          echo "::add-mask::$AUTH_B64"
-          git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $AUTH_B64"
+          if [ -n "$PUBLIC_GIT_TOKEN" ]; then
+            AUTH_B64="$(printf 'x-access-token:%s' "$PUBLIC_GIT_TOKEN" | base64 | tr -d '\n')"
+            echo "::add-mask::$AUTH_B64"
+            git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $AUTH_B64"
+          fi
 
       - name: Select Xcode 26
         run: |
