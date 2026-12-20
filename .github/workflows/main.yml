@@ -197,13 +197,6 @@ jobs:
             Vendor/RenPy8Base
             Vendor/renios
           key: ${{ steps.vendor-cache.outputs.cache-primary-key }}
-      - name: Patch CatSystemKit for Xcode 26.6 type-checker
-        run: |
-          set -euo pipefail
-          PARENT="$(dirname "$GITHUB_WORKSPACE")"
-          rm -rf "$PARENT/CatSystemKit"
-          git clone --depth 1 --branch 0.1.2 https://github.com/OWCramer/CatSystemKit.git "$PARENT/CatSystemKit"
-          python3 -c 'import pathlib, sys; cs, pyml = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]); er = cs / "Sources/CatSystemKit/EmoteRenderer.swift"; t = er.read_text(); old_er = "    static let identityPatch: [Double] = (0..<16).flatMap { i in [Double(i % 4) / 3, Double(i / 4) / 3] }"; new_er = "    static let identityPatch: [Double] = { var out: [Double] = []; out.reserveCapacity(32); for i in 0..<16 { out.append(Double(i % 4) / 3.0); out.append(Double(i / 4) / 3.0) }; return out }()"; assert old_er in t, "EmoteRenderer anchor not found"; er.write_text(t.replace(old_er, new_er, 1)); es = cs / "Sources/CatSystemKit/EmoteStage.swift"; t = es.read_text(); old_es = "    private static func floats(_ bytes: Data) -> [Float] {\n        stride(from: 0, to: bytes.count - 3, by: 4).map { o in\n            Float(bitPattern: UInt32(bytes[o]) | (UInt32(bytes[o + 1]) << 8)\n                | (UInt32(bytes[o + 2]) << 16) | (UInt32(bytes[o + 3]) << 24))\n        }\n    }"; new_es = "    private static func floats(_ bytes: Data) -> [Float] {\n        var res: [Float] = []\n        res.reserveCapacity(bytes.count / 4)\n        for o in stride(from: 0, to: bytes.count - 3, by: 4) {\n            let b0 = UInt32(bytes[o])\n            let b1 = UInt32(bytes[o + 1]) << 8\n            let b2 = UInt32(bytes[o + 2]) << 16\n            let b3 = UInt32(bytes[o + 3]) << 24\n            res.append(Float(bitPattern: b0 | b1 | b2 | b3))\n        }\n        return res\n    }"; assert old_es in t, "EmoteStage anchor not found"; es.write_text(t.replace(old_es, new_es, 1)); t = pyml.read_text(); old_yml = "  CatSystemKit:\n    url: https://github.com/OWCramer/CatSystemKit\n    from: 0.1.2"; new_yml = "  CatSystemKit:\n    path: ../CatSystemKit"; assert old_yml in t, "CatSystemKit entry in project.yml not found"; pyml.write_text(t.replace(old_yml, new_yml, 1))' "$PARENT/CatSystemKit" "$GITHUB_WORKSPACE/project.yml"
 
       - name: Generate Xcode project
         run: |
