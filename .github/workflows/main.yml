@@ -22,15 +22,16 @@ jobs:
     steps:
       - name: Checkout shiori-desteamified
         uses: actions/checkout@v4
-
+        
       - name: Configure optional GitHub read token
         env:
           PUBLIC_GIT_TOKEN: ${{ secrets.PUBLIC_GIT_TOKEN }}
         run: |
           if [ -n "$PUBLIC_GIT_TOKEN" ]; then
-            AUTH_B64="$(printf 'x-access-token:%s' "$PUBLIC_GIT_TOKEN" | base64 | tr -d '\n')"
-            echo "::add-mask::$AUTH_B64"
-            git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $AUTH_B64"
+            echo "PUBLIC_GIT_TOKEN=$PUBLIC_GIT_TOKEN" >> "$GITHUB_ENV"
+            git config --global --replace-all credential.https://github.com.helper ""
+            git config --global --add credential.https://github.com.helper \
+              '!f() { printf "username=x-access-token\npassword=%s\n" "$PUBLIC_GIT_TOKEN"; }; f'
           fi
 
       - name: Select Xcode 26
@@ -126,18 +127,18 @@ jobs:
             echo "=== Building KiriKit (ShioriKrkr.xcframework) ==="
             git clone --depth 1 https://github.com/OWCramer/KiriKit.git "$PARENT/KiriKit"
 
-            MIRROR="https://github.com/jensgrunzer/krkrsdl3"
-            git config --global "url.${MIRROR}.insteadOf" "https://github.com/krkrsdl3/krkrsdl3"
+            MIRROR="https://github.com/jensgrunzer/krkrsdl3.git"
+            FETCH_SH="$PARENT/KiriKit/Scripts/krkr2/fetch.sh"
 
-            # Keep selected Xcode 26 active during KiriKit vcpkg/CMake build.
-            sed -i '' "s|export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer|export DEVELOPER_DIR=\"\${DEVELOPER_DIR_OVERRIDE:-\${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}}\"|" \
-              "$PARENT/KiriKit/Scripts/krkr2/fetch.sh"
+            # Keep selected Xcode 26 active and point directly to the .git mirror (no trailing slash / redirect).
+            sed -i '' "s|export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer|export DEVELOPER_DIR=\"\${DEVELOPER_DIR_OVERRIDE:-\${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}}\"|" "$FETCH_SH"
+            sed -i '' "s|^KRKRSDL3_URL=.*|KRKRSDL3_URL=$MIRROR|" "$FETCH_SH"
 
-            # If the mirror was uploaded as a snapshot commit rather than full Git history, point KRKRSDL3_COMMIT at HEAD.
+            # If the mirror was uploaded as a single snapshot commit, update KRKRSDL3_COMMIT to HEAD.
             TMP_CHECK="$(mktemp -d)"
             if ! (git -C "$TMP_CHECK" init -q && git -C "$TMP_CHECK" fetch -q --depth 1 "$MIRROR" "358b0469bd41ffd2fc8cc08bcaa1e205e817aff9" 2>/dev/null); then
               HEAD_SHA="$(git ls-remote "$MIRROR" HEAD | awk '{print $1}')"
-              sed -i '' "s/^KRKRSDL3_COMMIT=.*/KRKRSDL3_COMMIT=$HEAD_SHA/" "$PARENT/KiriKit/Scripts/krkr2/fetch.sh"
+              sed -i '' "s|^KRKRSDL3_COMMIT=.*|KRKRSDL3_COMMIT=$HEAD_SHA|" "$FETCH_SH"
             fi
             rm -rf "$TMP_CHECK"
 
@@ -147,7 +148,7 @@ jobs:
           else
             echo "Cached: Vendor/ShioriKrkr.xcframework"
           fi
-
+          
           if [ ! -d "Vendor/ShioriSiglus.xcframework" ]; then
             echo "=== Building SiglusKit (ShioriSiglus.xcframework) ==="
             git clone --depth 1 https://github.com/OWCramer/SiglusKit.git "$PARENT/SiglusKit"
