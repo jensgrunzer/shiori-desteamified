@@ -23,7 +23,7 @@ struct LibraryGridPlaceholder: View {
                     } description: {
                         Text(error)
                     } actions: {
-                        Button("Try Again") { Task { await steam.refreshLibrary() } }
+                        Button("Try Again") { Task { await steam.retryLibrary() } }
                     }
                 } else {
                     ContentUnavailableView {
