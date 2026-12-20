@@ -32,15 +32,6 @@ jobs:
           AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
           git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $AUTH_HEADER"
 
-      - name: Apply VNDB-first patch (if present and not yet applied)
-        run: |
-          if [ -f apply_vndb_first.py ] && [ ! -d App/Sources/VNDB ]; then
-            python3 apply_vndb_first.py --dry-run
-            python3 apply_vndb_first.py
-          else
-            echo "Skipping patch (already applied or apply_vndb_first.py not present)."
-          fi
-
       - name: Select Xcode 26
         run: |
           LATEST=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
