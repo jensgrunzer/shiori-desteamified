@@ -19,6 +19,7 @@ struct ShowcaseShell: View {
     @Environment(LibraryCollections.self) private var collections
     @Environment(EngineScanStore.self) private var engineScans
     @Environment(CompatibilityStore.self) private var compatibility
+    @Environment(VNDBAccountStore.self) private var vndb
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @SceneStorage("shellTab") private var savedTab: ShellTab = .home
@@ -152,7 +153,14 @@ struct ShowcaseShell: View {
         .environment(shell)
         .focusedSceneValue(shell)
         .sheet(isPresented: $shell.showingSettings) { SettingsScreen().environment(shell) }
-        .sheet(isPresented: $shell.showingAddGame) { AddVisualNovelView().environment(shell) }
+        .sheet(isPresented: $shell.showingAddGame) {
+            AddVisualNovelView()
+                .environment(shell)
+                .environment(steam)
+                .environment(games)
+                .environment(vndb)
+                .environment(curation)
+        }
         .sheet(item: $shell.collectionSheet) { sheet in
             // Sheets don't reliably carry the shell's environment; Add to Collection reads
             // the shell (its New Collection… swaps sheets), which crashed without it.

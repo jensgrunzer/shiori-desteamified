@@ -84,6 +84,7 @@ struct SettingsVNDBSection: View {
 struct VNDBSearchSheet: View {
     let game: LibraryGame
     @Environment(VNDBAccountStore.self) private var vndb
+    @Environment(GameLibrary.self) private var games
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var results: [VNDBVN] = []
@@ -113,7 +114,7 @@ struct VNDBSearchSheet: View {
                         ForEach(results) { vn in
                             Button {
                                 Task {
-                                    await vndb.link(appID: game.appID, to: vn)
+                                    await vndb.link(appID: game.appID, to: vn, games: games)
                                     dismiss()
                                 }
                             } label: {

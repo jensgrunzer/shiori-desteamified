@@ -20,6 +20,7 @@ enum LocalGameImporter {
     typealias Progress = @Sendable (_ fraction: Double, _ detail: String) -> Void
 
     /// Lists folders dropped directly into `Documents/Games/` that lack a `game.json`.
+    @MainActor
     static func unregisteredFolders() -> [URL] {
         let fm = FileManager.default
         let root = GameLibrary.gamesDirectory
@@ -35,13 +36,19 @@ enum LocalGameImporter {
     }
 
     /// Copies a picked folder or extracts a `.zip` archive into a managed Shiori game folder.
+    @MainActor
     static func importPickedItem(
         from sourceURL: URL,
         appID: UInt32,
         displayName: String? = nil,
         progress: @escaping Progress
     ) async throws -> (record: GameRecord, entry: LocalGameEntry) {
-        try await Task.detached(priority: .userInitiated) {
+        let rawName = sourceURL.deletingPathExtension().lastPathComponent
+        let name = (displayName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? rawName
+        let folderName = "\(appID)-\(GameLibrary.slug(name))"
+        let gameFolder = GameLibrary.gamesDirectory.appendingPathComponent(folderName, isDirectory: true)
+
+        return try await Task.detached(priority: .userInitiated) {
             let scoped = sourceURL.startAccessingSecurityScopedResource()
             defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
 
@@ -50,12 +57,7 @@ enum LocalGameImporter {
             let isZip = !isDir && sourceURL.pathExtension.lowercased() == "zip"
             guard isDir || isZip else { throw LocalGameImportError.unsupportedFile }
 
-            let rawName = sourceURL.deletingPathExtension().lastPathComponent
-            let name = (displayName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? rawName
-            let folderName = "\(appID)-\(GameLibrary.slug(name))"
-            let gameFolder = GameLibrary.gamesDirectory.appendingPathComponent(folderName, isDirectory: true)
             let baseFolder = gameFolder.appendingPathComponent("base", isDirectory: true)
-
             try prepareLayout(at: gameFolder)
 
             if isZip {
@@ -82,17 +84,18 @@ enum LocalGameImporter {
     }
 
     /// Adopts a folder already placed in `Documents/Games/<Name>/`.
+    @MainActor
     static func adoptDroppedFolder(
         _ droppedURL: URL,
         appID: UInt32
     ) async throws -> (record: GameRecord, entry: LocalGameEntry) {
-        try await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            let name = droppedURL.lastPathComponent
-            let folderName = "\(appID)-\(GameLibrary.slug(name))"
-            let targetFolder = GameLibrary.gamesDirectory.appendingPathComponent(folderName, isDirectory: true)
-            let baseFolder = targetFolder.appendingPathComponent("base", isDirectory: true)
+        let name = droppedURL.lastPathComponent
+        let folderName = "\(appID)-\(GameLibrary.slug(name))"
+        let targetFolder = GameLibrary.gamesDirectory.appendingPathComponent(folderName, isDirectory: true)
 
+        return try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let baseFolder = targetFolder.appendingPathComponent("base", isDirectory: true)
             try prepareLayout(at: targetFolder)
 
             let existingBase = droppedURL.appendingPathComponent("base", isDirectory: true)

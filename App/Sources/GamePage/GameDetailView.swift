@@ -106,6 +106,7 @@ struct GameDetailView: View {
         .sheet(isPresented: $model.linkingVNDB) {
             VNDBSearchSheet(game: game)
                 .environment(vndb)
+                .environment(games)
         }
         .fileImporter(isPresented: $model.importingPatch, allowedContentTypes: [.zip, .folder, .item]) { result in
             model.importPatch(result, folder: folder)

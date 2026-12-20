@@ -26,7 +26,12 @@ struct HomeView: View {
                                   engineScans: engineScans, history: .shared)
         let capsuleWidth = sizeClass == .regular ? ShowcaseMetrics.wideShelfCapsule : ShowcaseMetrics.shelfCapsule
         LibraryStack(path: $path) {
-            ScrollView {
+            Group {
+                if shelves.isEmpty {
+                    HomePlaceholder()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
                 VStack(alignment: .leading, spacing: ShowcaseMetrics.shelfSpacing) {
                     if let featured = shelves.featured {
                         HomeHero(game: featured, viewportHeight: viewportHeight, overscroll: overscroll)
@@ -70,8 +75,7 @@ struct HomeView: View {
             .ignoresSafeArea(edges: shelves.featured == nil ? [] : .top)
             .scrollOverscroll($overscroll)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
-            .overlay {
-                if shelves.isEmpty { HomePlaceholder().frame(maxWidth: .infinity, maxHeight: .infinity) }
+                }
             }
             .background {
                 if let featured = shelves.featured { GameBackdrop(game: featured) } else { Color.black.ignoresSafeArea() }

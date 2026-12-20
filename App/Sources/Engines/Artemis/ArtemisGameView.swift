@@ -196,6 +196,14 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             try player.start()
         } catch {
             NSLog("Artemis: couldn't start: %@", String(describing: error))
+            reportedFailure = true
+            let message = String(describing: error)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let alert = UIAlertController(title: "Couldn't start Artemis game", message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Leave", style: .destructive) { _ in self.leave() })
+                self.present(alert, animated: true)
+            }
         }
         #if os(iOS)
         // The engine reads keyboard, mouse and touch only, so the pad plays the mouse: the left

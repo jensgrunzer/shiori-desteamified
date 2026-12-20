@@ -13,6 +13,7 @@ private let log = Logger(subsystem: "com.owencramer.vnhub", category: "vndb")
 @MainActor @Observable
 final class VNDBAccountStore {
     private static let tokenAccount = "vndbToken"
+    private static let nextIDDefaultsKey = "vndbNextLocalID"
     private static var stateURL: URL { URL.shioriSupport.appendingPathComponent("vndb-library.json") }
 
     private(set) var state: VNDBStoreState
@@ -50,7 +51,7 @@ final class VNDBAccountStore {
         }
     }
 
-    // MARK: - Library projection
+    // MARK: - Library projection & disk repair
 
     var libraryGames: [LibraryGame] {
         state.localGames.map { entry in
@@ -84,11 +85,97 @@ final class VNDBAccountStore {
 
     func listEntry(for vnID: String) -> VNDBListEntry? { state.listEntries[vnID] }
 
+    /// Ensures every local game folder in `Documents/Games/` has a unique LocalGameID
+    /// (fixing any existing 3221225472 collisions) and is tracked in `state.localGames`.
+    func repairAndSyncDiskFolders() {
+        let fm = FileManager.default
+        let root = GameLibrary.gamesDirectory
+        guard let names = try? fm.contentsOfDirectory(atPath: root.path) else { return }
+
+        var seenIDs = Set<UInt32>()
+        var nextFree = max(
+            state.nextLocalID,
+            UInt32(max(0, UserDefaults.standard.integer(forKey: Self.nextIDDefaultsKey))),
+            LocalGameID.firstUnlinkedID
+        )
+
+        var diskRecords: [(folder: URL, record: GameRecord)] = []
+        for name in names.sorted() where !name.hasPrefix(".") {
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            let jsonURL = folder.appendingPathComponent("game.json")
+            guard let data = try? Data(contentsOf: jsonURL),
+                  let record = try? GameLibrary.decodeRecord(data),
+                  LocalGameID.isLocal(record.appID) else { continue }
+            diskRecords.append((folder, record))
+            nextFree = max(nextFree, record.appID &+ 1)
+        }
+
+        var changed = false
+        for (folder, var record) in diskRecords {
+            if seenIDs.contains(record.appID) {
+                let newID = nextFree
+                nextFree = newID &+ 1
+                let newFolderName = "\(newID)-\(GameLibrary.slug(record.name))"
+                let newFolder = root.appendingPathComponent(newFolderName, isDirectory: true)
+                record.appID = newID
+                if let encoded = try? GameLibrary.encodeRecord(record) {
+                    try? encoded.write(to: folder.appendingPathComponent("game.json"), options: .atomic)
+                }
+                if folder != newFolder, !fm.fileExists(atPath: newFolder.path) {
+                    try? fm.moveItem(at: folder, to: newFolder)
+                }
+                changed = true
+            }
+            seenIDs.insert(record.appID)
+
+            if let idx = state.localGames.firstIndex(where: { $0.appID == record.appID }) {
+                if state.localGames[idx].sizeBytes != record.sizeBytes {
+                    state.localGames[idx].sizeBytes = record.sizeBytes
+                    changed = true
+                }
+            } else {
+                state.localGames.append(LocalGameEntry(
+                    appID: record.appID,
+                    name: record.name,
+                    vndbID: state.vndbIDByAppID[String(record.appID)],
+                    steamAppID: nil,
+                    sizeBytes: record.sizeBytes,
+                    addedAt: record.installedAt
+                ))
+                changed = true
+            }
+        }
+
+        state.nextLocalID = max(state.nextLocalID, nextFree)
+        UserDefaults.standard.set(Int(state.nextLocalID), forKey: Self.nextIDDefaultsKey)
+        if changed {
+            save()
+            pushLibrary()
+        }
+    }
+
     func allocateLocalAppID() -> UInt32 {
-        let id = max(state.nextLocalID, LocalGameID.firstUnlinkedID)
-        state.nextLocalID = id &+ 1
+        var highest = max(
+            state.nextLocalID,
+            UInt32(max(0, UserDefaults.standard.integer(forKey: Self.nextIDDefaultsKey))),
+            (state.localGames.map(\.appID).max() ?? 0) &+ 1,
+            LocalGameID.firstUnlinkedID
+        )
+        let root = GameLibrary.gamesDirectory
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) {
+            for name in names where !name.hasPrefix(".") {
+                let jsonURL = root.appendingPathComponent(name, isDirectory: true).appendingPathComponent("game.json")
+                if let data = try? Data(contentsOf: jsonURL),
+                   let record = try? GameLibrary.decodeRecord(data),
+                   LocalGameID.isLocal(record.appID) {
+                    highest = max(highest, record.appID &+ 1)
+                }
+            }
+        }
+        state.nextLocalID = highest &+ 1
+        UserDefaults.standard.set(Int(state.nextLocalID), forKey: Self.nextIDDefaultsKey)
         save()
-        return id
+        return highest
     }
 
     func registerLocalGame(_ entry: LocalGameEntry) {
@@ -129,12 +216,15 @@ final class VNDBAccountStore {
         try await client.searchVN(query: query)
     }
 
-    func link(appID: UInt32, to vn: VNDBVN) async {
+    func link(appID: UInt32, to vn: VNDBVN, games: GameLibrary? = nil) async {
         state.vndbIDByAppID[String(appID)] = vn.id
         state.cachedVNs[vn.id] = vn
         if let idx = state.localGames.firstIndex(where: { $0.appID == appID }) {
             state.localGames[idx].vndbID = vn.id
             state.localGames[idx].name = vn.englishTitle
+        }
+        if LocalGameID.isLocal(appID) {
+            Self.renameLocalFolder(appID: appID, newName: vn.englishTitle, games: games)
         }
         save()
         pushLibrary()
@@ -142,6 +232,31 @@ final class VNDBAccountStore {
            let idx = state.localGames.firstIndex(where: { $0.appID == appID }) {
             state.localGames[idx].steamAppID = steamID
             save()
+        }
+    }
+
+    private static func renameLocalFolder(appID: UInt32, newName: String, games: GameLibrary?) {
+        let fm = FileManager.default
+        let root = GameLibrary.gamesDirectory
+        guard let names = try? fm.contentsOfDirectory(atPath: root.path),
+              let currentName = names.first(where: { $0.hasPrefix("\(appID)-") }) else { return }
+        let oldFolder = root.appendingPathComponent(currentName, isDirectory: true)
+        let newFolder = root.appendingPathComponent("\(appID)-\(GameLibrary.slug(newName))", isDirectory: true)
+        let jsonURL = oldFolder.appendingPathComponent("game.json")
+        var updatedRecord: GameRecord?
+        if let data = try? Data(contentsOf: jsonURL),
+           var record = try? GameLibrary.decodeRecord(data) {
+            record.name = newName
+            if let encoded = try? GameLibrary.encodeRecord(record) {
+                try? encoded.write(to: jsonURL, options: .atomic)
+            }
+            updatedRecord = record
+        }
+        if oldFolder != newFolder, !fm.fileExists(atPath: newFolder.path) {
+            try? fm.moveItem(at: oldFolder, to: newFolder)
+        }
+        if let updatedRecord {
+            games?.registerLocalInstall(updatedRecord)
         }
     }
 

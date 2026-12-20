@@ -46,6 +46,7 @@ struct ShioriApp: App {
         let steam = SteamModel()
         let vndb = VNDBAccountStore()
         vndb.onLibraryChanged = { [weak steam] items in steam?.localLibrary = items }
+        vndb.repairAndSyncDiskFolders()
         steam.localLibrary = vndb.libraryGames
         _steam = State(initialValue: steam)
         _vndb = State(initialValue: vndb)

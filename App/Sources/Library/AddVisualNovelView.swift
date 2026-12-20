@@ -110,6 +110,7 @@ struct AddVisualNovelView: View {
             .sheet(item: $linkAfterImport, onDismiss: { dismiss() }) { game in
                 VNDBSearchSheet(game: game)
                     .environment(vndb)
+                    .environment(games)
             }
             .onAppear { droppedFolders = LocalGameImporter.unregisteredFolders() }
             #endif

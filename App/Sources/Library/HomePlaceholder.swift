@@ -5,41 +5,30 @@
 #if os(iOS)
 import SwiftUI
 
-/// What Home says with nothing to show.
+/// What Home shows before there's anything to put on it.
 struct HomePlaceholder: View {
     @Environment(SteamModel.self) private var steam
-    @Environment(GameLibrary.self) private var games
-    @Environment(VNDBAccountStore.self) private var vndb
-    @Environment(LibraryCuration.self) private var curation
-    @State private var showingAdd = false
+    @Environment(ShellModel.self) private var shell
 
     var body: some View {
-        if steam.isLoadingLibrary, steam.library.isEmpty {
-            VStack(spacing: 12) {
-                ProgressView()
-                Text("Loading library…").foregroundStyle(.secondary).fixedSize()
-            }
+        if steam.loadingLibrary {
+            ProgressView("Loading Library")
         } else if let error = steam.libraryError {
-            ContentUnavailableView("Couldn't Load Library", systemImage: "exclamationmark.triangle",
-                                   description: Text(error))
-        } else if !steam.library.isEmpty {
-            ContentUnavailableView("No Visual Novels", systemImage: "books.vertical",
-                                   description: Text("Tap + to add games."))
+            ContentUnavailableView {
+                Label("Couldn't Load Library", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(error)
+            } actions: {
+                Button("Try Again") { Task { await steam.refreshLibrary() } }
+            }
         } else {
             ContentUnavailableView {
                 Label("No Games Yet", systemImage: "books.vertical")
             } description: {
                 Text("Add a game folder or .zip from Files, or optionally sign in to Steam in Settings.")
             } actions: {
-                Button("Add Game from Files", systemImage: "folder.badge.plus") { showingAdd = true }
+                Button("Add Game from Files", systemImage: "folder.badge.plus", action: shell.addGame)
                     .buttonStyle(.borderedProminent)
-            }
-            .sheet(isPresented: $showingAdd) {
-                AddVisualNovelView()
-                    .environment(steam)
-                    .environment(games)
-                    .environment(vndb)
-                    .environment(curation)
             }
         }
     }

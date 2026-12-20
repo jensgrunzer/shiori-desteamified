@@ -5,53 +5,47 @@
 #if os(iOS)
 import SwiftUI
 
-/// What an empty library grid says.
+/// What the grid shows before it has games: loading, Steam error, or Add Game CTA.
 struct LibraryGridPlaceholder: View {
     let section: LibrarySection
     @Environment(SteamModel.self) private var steam
-    @Environment(GameLibrary.self) private var games
-    @Environment(VNDBAccountStore.self) private var vndb
-    @Environment(LibraryCuration.self) private var curation
-    @State private var showingAdd = false
+    @Environment(ShellModel.self) private var shell
 
     var body: some View {
-        if steam.isLoadingLibrary, steam.library.isEmpty {
-            VStack(spacing: 12) {
-                ProgressView()
-                Text("Loading library…").foregroundStyle(.secondary).fixedSize()
-            }
-        } else {
+        Group {
             switch section {
-            case .installed:
-                ContentUnavailableView("No Installed Games", systemImage: "arrow.down.circle",
-                                       description: Text("Open a game and tap Download."))
-            case .recentlyPlayed:
-                ContentUnavailableView("No Recently Played Games", systemImage: "clock")
-            case .engine:
-                ContentUnavailableView("No Games", systemImage: "cpu")
             case .visualNovels:
-                if !steam.library.isEmpty {
-                    ContentUnavailableView("No Visual Novels", systemImage: "books.vertical",
-                                           description: Text("Tap + to add games."))
+                if steam.loadingLibrary {
+                    ProgressView("Loading Library")
+                } else if let error = steam.libraryError {
+                    ContentUnavailableView {
+                        Label("Couldn't Load Library", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("Try Again") { Task { await steam.refreshLibrary() } }
+                    }
                 } else {
                     ContentUnavailableView {
                         Label("No Games Yet", systemImage: "books.vertical")
                     } description: {
                         Text("Add a game folder or .zip from Files.")
                     } actions: {
-                        Button("Add Game from Files", systemImage: "folder.badge.plus") { showingAdd = true }
+                        Button("Add Game from Files", systemImage: "folder.badge.plus", action: shell.addGame)
                             .buttonStyle(.borderedProminent)
                     }
-                    .sheet(isPresented: $showingAdd) {
-                        AddVisualNovelView()
-                            .environment(steam)
-                            .environment(games)
-                            .environment(vndb)
-                            .environment(curation)
-                    }
                 }
+            case .installed:
+                ContentUnavailableView("Nothing Installed", systemImage: "arrow.down.circle",
+                                       description: Text("Add a game from Files or install an owned Steam game."))
+            case .recentlyPlayed:
+                ContentUnavailableView("Nothing Played Yet", systemImage: "clock",
+                                       description: Text("Games you play or save in appear here."))
+            case .engine:
+                ContentUnavailableView("No Games", systemImage: "cpu")
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 #endif

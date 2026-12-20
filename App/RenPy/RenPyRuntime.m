@@ -447,6 +447,92 @@ static void RequestSteadyFrameRate(void) {
     [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
+#if !TARGET_OS_TV
+static BOOL keyboardDismissedByUser = NO;
+
+static UITextField *FindTextField(UIView *root) {
+    if ([root isKindOfClass:UITextField.class]) return (UITextField *)root;
+    for (UIView *sub in root.subviews) {
+        UITextField *found = FindTextField(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+@interface ShioriKeyboardToolbar : NSObject
+@end
+
+@implementation ShioriKeyboardToolbar
+
++ (instancetype)shared {
+    static ShioriKeyboardToolbar *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shared = [ShioriKeyboardToolbar new]; });
+    return shared;
+}
+
+- (void)hideKeyboard:(id)sender {
+    keyboardDismissedByUser = YES;
+    UIWindow *w = gameWindow;
+    [w endEditing:YES];
+}
+
+- (void)submitReturn:(id)sender {
+    keyboardDismissedByUser = NO;
+    PressKey(ScancodeReturn);
+}
+
+@end
+
+static void InstallKeyboardDismissToolbar(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class view = RuntimeClass("SDL_uikitview");
+        SEL showSel = NSSelectorFromString(@"showKeyboard");
+        Method showMethod = view ? class_getInstanceMethod(view, showSel) : NULL;
+        if (showMethod) {
+            IMP origShow = method_getImplementation(showMethod);
+            method_setImplementation(showMethod, imp_implementationWithBlock(^(UIView *self) {
+                if (keyboardDismissedByUser) return;
+                ((void (*)(id, SEL))origShow)(self, showSel);
+            }));
+        }
+
+        [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillShowNotification
+                                                      object:nil
+                                                       queue:NSOperationQueue.mainQueue
+                                                  usingBlock:^(NSNotification *note) {
+            UIWindow *w = gameWindow;
+            if (!running || !w) return;
+            if (keyboardDismissedByUser) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [w endEditing:YES]; });
+                return;
+            }
+            UITextField *field = FindTextField(w);
+            if (!field || field.inputAccessoryView) return;
+            UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, w.bounds.size.width, 44)];
+            bar.barStyle = UIBarStyleBlack;
+            UIBarButtonItem *hide = [[UIBarButtonItem alloc] initWithTitle:@"Hide Keyboard"
+                                                                     style:UIBarButtonItemStylePlain
+                                                                    target:[ShioriKeyboardToolbar shared]
+                                                                    action:@selector(hideKeyboard:)];
+            UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                                                                  target:nil
+                                                                                  action:nil];
+            UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"Enter"
+                                                                     style:UIBarButtonItemStyleDone
+                                                                    target:[ShioriKeyboardToolbar shared]
+                                                                    action:@selector(submitReturn:)];
+            bar.items = @[hide, flex, done];
+            field.inputAccessoryView = bar;
+            [field reloadInputViews];
+        }];
+    });
+}
+#else
+static void InstallKeyboardDismissToolbar(void) {}
+#endif
+
 static void FilterMultiFingerTouches(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -489,7 +575,12 @@ static void FilterMultiFingerTouches(void) {
                     }
                     return;
                 }
-                if (began) [forwardedTouches unionSet:touches];
+                if (began) {
+#if !TARGET_OS_TV
+                    keyboardDismissedByUser = NO;
+#endif
+                    [forwardedTouches unionSet:touches];
+                }
                 if (finishing) [forwardedTouches minusSet:touches];
                 ((void (*)(id, SEL, NSSet *, UIEvent *))original)(self, selector, touches, event);
             }));
@@ -876,6 +967,10 @@ int shiori_renpy_run(const char *runtime, const char *gameFolder, const char *la
     NSLog(@"Shiori memory: %.0f MB used, %.0f MB more available before the limit",
           FootprintMB(), os_proc_available_memory() / 1048576.0);
     WatchForFirstFrame();
+#if !TARGET_OS_TV
+    keyboardDismissedByUser = NO;
+#endif
+    InstallKeyboardDismissToolbar();
     LimitKeyboardSlide();
     RequestSteadyFrameRate();
     FilterMultiFingerTouches();
