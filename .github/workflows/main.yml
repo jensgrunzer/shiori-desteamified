@@ -16,7 +16,7 @@ env:
 
 jobs:
   build-ios-device:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
 
     steps:
@@ -34,17 +34,12 @@ jobs:
               '!f() { printf "username=x-access-token\npassword=%s\n" "$PUBLIC_GIT_TOKEN"; }; f'
           fi
 
-      - name: Select Xcode 26
+      - name: Select Xcode 27
         run: |
-          LATEST=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+          LATEST=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
           if [ -z "$LATEST" ]; then
             LATEST=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
           fi
-          if [ -z "$LATEST" ]; then
-            echo "::error::No Xcode installation found."
-            exit 1
-          fi
-
           DEV_DIR="$LATEST/Contents/Developer"
           echo "Using $DEV_DIR"
           sudo xcode-select -s "$DEV_DIR"
