@@ -481,23 +481,40 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     }
     #endif
 
+    private var lastStageSize: CGSize = .zero
+    private var lastViewSize: CGSize = .zero
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        updateStageLayout()
+    }
+
+    private func updateStageLayout() {
         guard let player else { return }
-        // Letterbox: fit the stage, centred.
         let size = view.bounds.size
-        let scale = min(size.width / player.stage.width, size.height / player.stage.height)
+        let stageW = player.stage.width
+        let stageH = player.stage.height
+        guard size.width > 0, size.height > 0, stageW > 0, stageH > 0 else { return }
+        lastStageSize = CGSize(width: stageW, height: stageH)
+        lastViewSize = size
+        // Letterbox: fit the stage, centred.
+        let scale = min(size.width / stageW, size.height / stageH)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        stageLayer.anchorPoint = .zero
+        stageLayer.setAffineTransform(.identity)
+        stageLayer.bounds = CGRect(x: 0, y: 0, width: stageW, height: stageH)
+        metalLayer.frame = stageLayer.bounds
         stageLayer.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
-        stageLayer.position = CGPoint(x: (size.width - player.stage.width * scale) / 2,
-                                      y: (size.height - player.stage.height * scale) / 2)
+        stageLayer.position = CGPoint(x: (size.width - stageW * scale) / 2,
+                                      y: (size.height - stageH * scale) / 2)
         videoLayer?.frame = view.bounds
         softwareVideoLayer?.frame = view.bounds
         CATransaction.commit()
         // Draw at the screen's pixels: textures and text at the new size.
         let pixels = scale * (view.window?.screen.scale ?? 2)
-        let width = Int((player.stage.width * pixels).rounded()), height = Int((player.stage.height * pixels).rounded())
+        let width = Int((stageW * pixels).rounded()), height = Int((stageH * pixels).rounded())
+        guard width > 0, height > 0 else { return }
         if metalLayer.drawableSize != CGSize(width: width, height: height) || stageTexture == nil {
             metalLayer.drawableSize = CGSize(width: width, height: height)
             stageTexture = renderer?.makeTarget(width: width, height: height)
@@ -518,6 +535,10 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
 
     @objc private func frame() {
         guard let player else { return }
+        let currentStage = CGSize(width: player.stage.width, height: player.stage.height)
+        if currentStage != lastStageSize || view.bounds.size != lastViewSize {
+            updateStageLayout()
+        }
         defer {
             if let lift = onFirstFrame {
                 onFirstFrame = nil
