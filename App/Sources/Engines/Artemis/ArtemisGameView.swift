@@ -279,6 +279,11 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         }
         #endif
         let link = CADisplayLink(target: self, selector: #selector(frame))
+        #if os(iOS)
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
+        #endif
         link.add(to: .main, forMode: .common)
         displayLink = link
         frame()
