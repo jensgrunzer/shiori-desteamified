@@ -837,6 +837,8 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var scrollRecognizer: UIPanGestureRecognizer?
     #if os(iOS)
     private var scrolledBack = false
+    private var lastScrollY: CGFloat = 0
+    private var scrollAccumY: CGFloat = 0
 
     @objc private func hovered(_ recognizer: UIHoverGestureRecognizer) {
         guard backlogView == nil, recognizer.state == .began || recognizer.state == .changed else { return }
@@ -844,13 +846,28 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         player?.hover(at: stagePoint(recognizer))
     }
 
-    /// Scrolling up (content moving down, the wheel turned back) opens the backlog once
-    /// per gesture.
+    /// Scrolling up while reading opens the backlog once per gesture; inside the game's
+    /// backlog (or another wheel-aware UI), continuous scroll deltas step wheel keys 136/137.
     @objc private func scrolled(_ recognizer: UIPanGestureRecognizer) {
+        guard backlogView == nil, let player else { return }
         switch recognizer.state {
-        case .began: scrolledBack = false
+        case .began:
+            scrolledBack = false
+            lastScrollY = 0
+            scrollAccumY = 0
         case .changed:
-            if !scrolledBack, recognizer.translation(in: view).y > 40 {
+            let y = recognizer.translation(in: view).y
+            let dy = y - lastScrollY
+            lastScrollY = y
+            scrollAccumY += dy
+            if player.wait == .stop {
+                let stepSize: CGFloat = 40
+                let steps = Int(scrollAccumY / stepSize)
+                if steps != 0 {
+                    scrollAccumY -= CGFloat(steps) * stepSize
+                    _ = player.wheel(steps: steps)
+                }
+            } else if !scrolledBack, scrollAccumY > 40 {
                 scrolledBack = true
                 presentBacklog()
             }
@@ -1116,7 +1133,9 @@ extension ArtemisGameViewController: LaptopInput {
     }
 
     func laptopScroll(_ steps: Int, at point: CGPoint) {
-        if steps > 0 { presentBacklog() }
+        guard backlogView == nil, let player else { return }
+        if player.wait == .stop { _ = player.wheel(steps: steps) }
+        else if steps > 0 { presentBacklog() }
     }
 
     func laptopSkip() {

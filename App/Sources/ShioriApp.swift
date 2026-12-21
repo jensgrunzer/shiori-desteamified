@@ -112,6 +112,7 @@ struct ShioriApp: App {
         .onChange(of: scenePhase) { old, phase in
             switch phase {
             case .background:
+                PlaytimeTracker.shared.pauseAndFlush()
                 shiori_renpy_did_enter_background()
                 // A game running in any engine: its autosave, iCloud, then Steam Cloud, in one
                 // background task (Steam's sync on exit, without ending the game).
@@ -119,6 +120,7 @@ struct ShioriApp: App {
                 games.didEnterBackground()
                 steam.didEnterBackground()
             case .inactive where old == .active:
+                PlaytimeTracker.shared.pauseAndFlush()
                 shiori_renpy_will_resign_active()
             case .active:
                 // Settings other devices changed through iCloud Keychain.
@@ -136,6 +138,7 @@ struct ShioriApp: App {
                 if old == .background, steam.isLoggedOn, shiori_renpy_is_running() == 0 { games.restoreClearedGames() }
                 #endif
                 shiori_renpy_did_become_active()
+                PlaytimeTracker.shared.resume(activeGameID: games.runningGameAppID)
                 games.willEnterForeground()
                 steam.willEnterForeground()
             default: break
@@ -176,6 +179,8 @@ struct RootView: View {
     @Environment(SteamModel.self) private var steam
     @Environment(ControllerInput.self) private var controllers
     @Environment(GameLibrary.self) private var games
+    @Environment(VNDBAccountStore.self) private var vndb
+    @Environment(\.scenePhase) private var scenePhase
 
     private var missingFilesTitle: String {
         let names = games.missingFiles.values.sorted()
@@ -185,16 +190,36 @@ struct RootView: View {
     var body: some View {
         @Bindable var games = games
         content
+            .onChange(of: games.runningGameAppID) { old, new in
+                if let old {
+                    PlaytimeTracker.shared.end(appID: old)
+                    #if os(iOS)
+                    PlayerReports.shared.ended(appID: old)
+                    #endif
+                }
+                if let new, let record = games.record(for: new) {
+                    let folder = games.folder(appID: new, name: record.name)
+                    let steamAppID: UInt32? = LocalGameID.isLocal(new)
+                        ? vndb.state.localGames.first(where: { $0.appID == new })?.steamAppID
+                        : new
+                    PlaytimeTracker.shared.start(
+                        appID: new,
+                        name: record.name,
+                        engine: record.engine?.engine,
+                        steamAppID: steamAppID,
+                        vndbID: vndb.vndbID(for: new),
+                        gameFolder: folder,
+                        isAppActive: scenePhase == .active
+                    )
+                    #if os(iOS)
+                    PlayerReports.shared.started(appID: new, name: record.name, engine: record.engine?.engine ?? "",
+                                                 engineVersion: record.engine?.version)
+                    #endif
+                }
+            }
             #if os(iOS)
             // Share Compatibility Data: a game's play time runs while it's open, and after half
             // an hour of it, one question.
-            .onChange(of: games.runningGameAppID) { old, new in
-                if let old { PlayerReports.shared.ended(appID: old) }
-                if let new, let record = games.record(for: new) {
-                    PlayerReports.shared.started(appID: new, name: record.name, engine: record.engine?.engine ?? "",
-                                                 engineVersion: record.engine?.version)
-                }
-            }
             .alert(reportQuestion?.name ?? "", isPresented: Binding(get: { reportQuestion != nil },
                                                                      set: { if !$0, let q = reportQuestion { PlayerReports.shared.answer(nil, for: q.appID) } }),
                    presenting: reportQuestion) { question in

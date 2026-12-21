@@ -942,6 +942,7 @@ final class GameLibrary {
             return
         }
         endingSession = appID
+        PlaytimeTracker.shared.end(appID: appID)
         #if os(iOS)
         // The app closes after a Ren'Py game, so the session's report goes now.
         PlayerReports.shared.ended(appID: appID)

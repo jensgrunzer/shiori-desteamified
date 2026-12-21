@@ -196,7 +196,7 @@ enum SteamCloudSync {
         var toBackUp: [CloudFile] = []
         for name in ((try? fm.contentsOfDirectory(atPath: saves.path)) ?? []).sorted() {
             // Ren'Py's _reload saves are scratch files; folders (sync/, conflicts/) aren't saves.
-            guard !name.hasPrefix("_"), !name.hasPrefix("."), folder.matches(name: name) else { continue }
+            guard !name.hasPrefix("_"), !name.hasPrefix("."), name.lowercased() != PlaytimeTracker.fileName, folder.matches(name: name) else { continue }
             let url = saves.appendingPathComponent(name)
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
             guard values?.isRegularFile == true, let data = fm.contents(atPath: url.path) else { continue }

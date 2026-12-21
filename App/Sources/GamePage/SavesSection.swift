@@ -29,6 +29,7 @@ struct SavesSection: View {
     var body: some View {
         GamePageSection(title: "Saves", footer: footer) {
             lastPlayedRow
+            playtimeRow
             saveCountRow
             GamePageRow {
                 VStack(alignment: .leading, spacing: 2) {
@@ -88,6 +89,13 @@ struct SavesSection: View {
         if let activity = history.lastActivity(appID) {
             GamePageValueRow(title: activity.kind == .saved ? "Last saved" : "Last played",
                              value: activity.date.formatted(.relative(presentation: .named)))
+        }
+    }
+
+    @ViewBuilder private var playtimeRow: some View {
+        let secs = PlaytimeTracker.shared.seconds(for: appID)
+        if secs > 0 {
+            GamePageValueRow(title: "Playtime", value: PlaytimeTracker.format(seconds: secs))
         }
     }
 
@@ -178,7 +186,10 @@ struct SavesSection: View {
     private func refreshSaves() {
         let folder = games.folder(appID: appID, name: game.name)
         let engine = record.engine?.engine
-        Task { await history.refreshSaves(appID: appID, folder: folder, engine: engine) }
+        Task {
+            await history.refreshSaves(appID: appID, folder: folder, engine: engine)
+            await PlaytimeTracker.shared.refresh(appID: appID, gameFolder: folder)
+        }
     }
 }
 #endif
