@@ -6,6 +6,7 @@ import ArtemisKit
 import AVFoundation
 import GameController
 import Metal
+import OSLog
 import SwiftUI
 import UIKit
 
@@ -175,8 +176,20 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             let player = try ArtemisPlayer(gameRoot: base, patchRoot: patch)
             player.media = self
             player.savePath = gameFolder.appendingPathComponent("saves", isDirectory: true)
+            let debugLogURL = gameFolder.appendingPathComponent("saves/artemis_debug.log")
+            try? FileManager.default.createDirectory(at: debugLogURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data().write(to: debugLogURL)
+            let artemisLogger = Logger(subsystem: "com.owencramer.vnhub", category: "artemis")
             player.onLog = { message in
-                if !message.hasPrefix("debug:") { NSLog("Artemis: %@", message) }
+                if !message.hasPrefix("debug:") {
+                    artemisLogger.notice("\(message, privacy: .public)")
+                    if let line = (message + "\n").data(using: .utf8),
+                       let handle = try? FileHandle(forWritingTo: debugLogURL) {
+                        _ = try? handle.seekToEnd()
+                        try? handle.write(contentsOf: line)
+                        try? handle.close()
+                    }
+                }
             }
             self.player = player
             #if DEBUG
