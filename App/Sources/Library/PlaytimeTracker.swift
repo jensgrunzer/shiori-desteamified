@@ -15,7 +15,7 @@ private let log = Logger(subsystem: "com.owencramer.vnhub", category: "playtime"
 @MainActor @Observable
 final class PlaytimeTracker {
     static let shared = PlaytimeTracker()
-    static let fileName = "shiori_playtime.json"
+    nonisolated static let fileName = "shiori_playtime.json"
 
     struct DeviceRecord: Codable, Equatable, Sendable {
         var seconds: Int64
@@ -120,14 +120,14 @@ final class PlaytimeTracker {
 
     private static func secondsKey(_ appID: UInt32) -> String { "playtime.deviceSeconds.\(appID)" }
 
-    private static func makeEncoder() -> JSONEncoder {
+    nonisolated private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return encoder
     }
 
-    private static func makeDecoder() -> JSONDecoder {
+    nonisolated private static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
