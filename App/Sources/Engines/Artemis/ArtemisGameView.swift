@@ -176,7 +176,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             player.media = self
             player.savePath = gameFolder.appendingPathComponent("saves", isDirectory: true)
             player.onLog = { message in
-                if !message.hasPrefix("debug:") && !message.hasPrefix("lua:") { NSLog("Artemis: %@", message) }
+                if !message.hasPrefix("debug:") { NSLog("Artemis: %@", message) }
             }
             self.player = player
             #if DEBUG
