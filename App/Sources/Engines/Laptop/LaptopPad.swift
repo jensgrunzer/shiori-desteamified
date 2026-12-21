@@ -105,7 +105,6 @@ enum LaptopFold {
             return CGRect(x: 0, y: (size.height - simulated) / 2, width: size.width, height: simulated)
         }
         #endif
-        #if compiler(>=6.4)
         guard #available(iOS 27.1, *), size.height > size.width else { return nil }
         return proxy.reservedRegions(kind: .division, options: .includeInactive)
             .first { region in
@@ -114,9 +113,6 @@ enum LaptopFold {
                     && region.frame.minY >= minimumHalf
                     && size.height - region.frame.maxY >= minimumHalf
             }?.frame
-        #else
-        return nil
-        #endif
     }
 
     /// Whether the window has a fold at all (the Duo's inner screen), bent or flat: games may
@@ -125,12 +121,8 @@ enum LaptopFold {
         #if DEBUG
         if UserDefaults.standard.double(forKey: "ShioriLaptopFold") > 0 { return true }
         #endif
-        #if compiler(>=6.4)
         guard #available(iOS 27.1, *) else { return false }
         return !proxy.reservedRegions(kind: .division, options: .includeInactive).isEmpty
-        #else
-        return false
-        #endif
     }
 
     /// The shortest half laptop mode splits into.

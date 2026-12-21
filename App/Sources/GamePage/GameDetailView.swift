@@ -221,15 +221,11 @@ struct GameDetailView: View {
 /// The navigation bar keeps its size while the page scrolls (iOS 27's minimization off).
 private struct BarStaysOnScroll: ViewModifier {
     func body(content: Content) -> some View {
-        #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
             content.toolbarMinimizationBehavior(.never, for: .navigationBar)
         } else {
             content
         }
-        #else
-        content
-        #endif
     }
 }
 #endif
