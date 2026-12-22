@@ -799,8 +799,18 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var smoothBacklogView: ArtemisBacklogOverlayView?
     private var backlogCloseRecognizers: [UIGestureRecognizer] = []
     private var dismissedBacklogForDialog = false
+    private var lastBacklogDiag = ""
 
     private func syncSmoothBacklog(_ player: ArtemisPlayer) {
+        if player.wait == .stop || player.stage.layer("500.0.drag") != nil {
+            let diag = player.smoothBacklogDiag
+            if diag != lastBacklogDiag {
+                lastBacklogDiag = diag
+                player.log("[SmoothBacklog] " + diag)
+            }
+        } else if !lastBacklogDiag.isEmpty {
+            lastBacklogDiag = ""
+        }
         if player.isNativeBacklogOpen {
             if smoothBacklogView == nil, !dismissedBacklogForDialog, backlogView == nil, presentedViewController == nil,
                let snapshot = player.nativeBacklogSnapshot() {
@@ -811,10 +821,14 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
                     onJump: { [weak self] index in
                         guard let self else { return }
                         self.dismissedBacklogForDialog = true
+                        self.player?.setNativeBacklogChromeHidden(false, rootID: snapshot.rootID)
+                        self.needsStage = true
                         self.removeSmoothBacklog(animated: false)
                         self.player?.jumpToBacklogEntry(index: index)
                     }
                 )
+                player.setNativeBacklogChromeHidden(true, rootID: snapshot.rootID)
+                needsStage = true
                 overlay.frame = view.bounds
                 overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 let scale = min(view.bounds.width / max(1, player.stage.width), view.bounds.height / max(1, player.stage.height))
