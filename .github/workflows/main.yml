@@ -7,6 +7,10 @@ on:
         description: "Bump (e.g. v2) to force rebuilding cached Vendor frameworks"
         type: string
         default: "v1"
+      export_vendor:
+        description: "Upload Vendor/ frameworks + Assets.car/AppIcon PNGs for local xtool builds"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -259,4 +263,33 @@ jobs:
         with:
           name: Shiori-VNDB-unsigned-IPA
           path: Shiori-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Export Vendor & Assets bundle for local xtool builds
+        if: ${{ inputs.export_vendor }}
+        run: |
+          set -euo pipefail
+          rm -rf vendor-export shiori-vendor-and-assets.tar.gz
+          mkdir -p vendor-export/assets
+          [ -f "$APP_PATH/Assets.car" ] && cp -a "$APP_PATH/Assets.car" vendor-export/assets/
+          cp -a "$APP_PATH"/AppIcon*.png vendor-export/assets/ 2>/dev/null || true
+          COPYFILE_DISABLE=1 tar -czf shiori-vendor-and-assets.tar.gz \
+            Vendor/ShioriFFmpeg.xcframework \
+            Vendor/ShioriVPX.xcframework \
+            Vendor/ShioriKrkr.xcframework \
+            Vendor/ShioriSiglus.xcframework \
+            Vendor/RenPy7.xcframework \
+            Vendor/RenPy8.xcframework \
+            Vendor/RenPy7Base \
+            Vendor/RenPy8Base \
+            Vendor/renios \
+            -C vendor-export assets
+          ls -lh shiori-vendor-and-assets.tar.gz
+
+      - name: Upload Vendor & Assets artifact
+        if: ${{ inputs.export_vendor }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shiori-Vendor-And-Assets
+          path: shiori-vendor-and-assets.tar.gz
           if-no-files-found: error
