@@ -1,0 +1,66 @@
+name: Export Cached Vendor Frameworks (Ubuntu)
+
+on:
+  workflow_dispatch:
+    inputs:
+      cache_salt:
+        description: "Must match the cache_salt used in main.yml"
+        type: string
+        default: "v1"
+
+permissions:
+  contents: read
+
+jobs:
+  export-vendor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout shiori-desteamified
+        uses: actions/checkout@v4
+
+      - name: Restore cached Vendor frameworks
+        id: vendor-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            Vendor/ShioriFFmpeg.xcframework
+            Vendor/ShioriKrkr.xcframework
+            Vendor/ShioriSiglus.xcframework
+            Vendor/ShioriVPX.xcframework
+            Vendor/RenPy7.xcframework
+            Vendor/RenPy8.xcframework
+            Vendor/RenPy7Base
+            Vendor/RenPy8Base
+            Vendor/renios
+          key: shiori-vendor-ios-${{ inputs.cache_salt }}-${{ hashFiles('Scripts/ffmpeg/**', 'Scripts/build-renpy-runtimes.sh', 'Scripts/fetch-renios.sh') }}
+          restore-keys: |
+            shiori-vendor-ios-${{ inputs.cache_salt }}-
+            shiori-vendor-ios-
+
+      - name: Verify cache & pack Vendor bundle
+        run: |
+          set -euo pipefail
+          echo "Matched cache key: ${{ steps.vendor-cache.outputs.cache-matched-key }}"
+          for fw in ShioriFFmpeg ShioriVPX ShioriKrkr ShioriSiglus RenPy7 RenPy8; do
+            test -d "Vendor/$fw.xcframework" || { echo "::error::Missing Vendor/$fw.xcframework in restored cache"; exit 1; }
+          done
+          test -d "Vendor/RenPy7Base" && test -d "Vendor/RenPy8Base" && test -d "Vendor/renios/MetalANGLE.xcframework"
+          tar -czf shiori-vendor.tar.gz \
+            Vendor/ShioriFFmpeg.xcframework \
+            Vendor/ShioriVPX.xcframework \
+            Vendor/ShioriKrkr.xcframework \
+            Vendor/ShioriSiglus.xcframework \
+            Vendor/RenPy7.xcframework \
+            Vendor/RenPy8.xcframework \
+            Vendor/RenPy7Base \
+            Vendor/RenPy8Base \
+            Vendor/renios
+          ls -lh shiori-vendor.tar.gz
+
+      - name: Upload Vendor artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shiori-Vendor-Only
+          path: shiori-vendor.tar.gz
+          if-no-files-found: error
