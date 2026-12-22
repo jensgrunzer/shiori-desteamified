@@ -149,7 +149,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         view.addSwipe(.down, fingers: 2, target: self, action: #selector(showBacklog(_:)))
         // A trackpad or mouse plays like the PC: the pointer rolls buttons over, a secondary
         // click is the right button, and scrolling up (the wheel) opens the backlog.
-        view.addSecondaryClick(target: self, action: #selector(rightClick(_:)))
+        let secondaryClick = view.addSecondaryClick(target: self, action: #selector(rightClick(_:)))
         view.addHover(target: self, action: #selector(hovered(_:)))
         scrollRecognizer = view.addScroll(target: self, action: #selector(scrolled(_:)))
         LaptopPad.shared.game = self
@@ -168,6 +168,10 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         leave.numberOfTouchesRequired = 2
         leave.minimumPressDuration = 0.8
         view.addGestureRecognizer(leave)
+        backlogCloseRecognizers = [menu, secondaryClick, leave]
+        for recognizer in view.gestureRecognizers ?? [] where !backlogCloseRecognizers.contains(where: { $0 === recognizer }) {
+            recognizer.delegate = self
+        }
         #endif
 
         do {
@@ -327,14 +331,17 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         case .keyboardLeftArrow: arrow(dx: -1, dy: 0, key: "37")
         case .keyboardRightArrow: arrow(dx: 1, dy: 0, key: "39")
         case .keyboardLeftControl, .keyboardRightControl: holdSkip(true)
-        case .keyboardPageUp: presentBacklog()
-        case .keyboardPageDown: closeBacklog()
+        case .keyboardPageUp:
+            if let smooth = smoothBacklogView { smooth.scrollBy(fraction: -0.8) } else { presentBacklog() }
+        case .keyboardPageDown:
+            if smoothBacklogView != nil { dismissSmoothBacklogAndCloseGame() } else { closeBacklog() }
         default: break
         }
     }
 
     /// Enter, Space or A: the button the pointer is on, or a click on nothing (read on).
     private func decide() {
+        if smoothBacklogView != nil { return }
         if backlogView != nil { closeBacklog(); return }
         if let videoFinished {
             stopVideo()
@@ -354,7 +361,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
 
     /// Escape, B: closes Shiori's backlog, or the right click.
     private func back() {
-        if backlogView != nil { closeBacklog() } else { player?.rightClick() }
+        if smoothBacklogView != nil { dismissSmoothBacklogAndCloseGame() } else if backlogView != nil { closeBacklog() } else { player?.rightClick() }
     }
 
     /// Ctrl or RB held: skip, read or not (the engine's control skip), until let go.
@@ -367,6 +374,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     /// Kami's up and down open its backlog), else the pointer jumps to the nearest button
     /// that way, which rolls over as under the mouse.
     private func arrow(dx: Int, dy: Int, key: String) {
+        if let smooth = smoothBacklogView { if dy != 0 { smooth.scrollBy(fraction: CGFloat(dy) * 0.25) }; return }
         guard backlogView == nil, let player else { return }
         if player.press(key: key) { return }
         let targets = player.focusTargets().map { stageLayer.convert($0, to: view.layer) }
@@ -529,6 +537,14 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         videoLayer?.frame = view.bounds
         softwareVideoLayer?.frame = view.bounds
         CATransaction.commit()
+        #if os(iOS)
+        smoothBacklogView?.frame = view.bounds
+        smoothBacklogView?.updateLayout(
+            stageFrame: stageLayer.frame,
+            stageScale: scale,
+            displayScale: view.window?.windowScene?.screen.scale ?? traitCollection.displayScale
+        )
+        #endif
         // Draw at the screen's pixels: textures and text at the new size.
         let pixels = scale * (view.window?.screen.scale ?? 2)
         let width = Int((stageW * pixels).rounded()), height = Int((stageH * pixels).rounded())
@@ -595,6 +611,9 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         }
         lastTweenRevision = player.stage.tweenRevision
         lastVideoRevision = player.stage.videoRevision
+        #if os(iOS)
+        syncSmoothBacklog(player)
+        #endif
         stepSoftwareVideo()
         draw(player)
     }
@@ -776,9 +795,70 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     // MARK: Backlog
 
     private var backlogView: UIView?
+    #if os(iOS)
+    private var smoothBacklogView: ArtemisBacklogOverlayView?
+    private var backlogCloseRecognizers: [UIGestureRecognizer] = []
+    private var dismissedBacklogForDialog = false
+
+    private func syncSmoothBacklog(_ player: ArtemisPlayer) {
+        if player.isNativeBacklogOpen {
+            if smoothBacklogView == nil, !dismissedBacklogForDialog, backlogView == nil, presentedViewController == nil,
+               let snapshot = player.nativeBacklogSnapshot() {
+                let overlay = ArtemisBacklogOverlayView(
+                    snapshot: snapshot,
+                    player: player,
+                    onClose: { [weak self] in self?.dismissSmoothBacklogAndCloseGame() },
+                    onJump: { [weak self] index in
+                        guard let self else { return }
+                        self.dismissedBacklogForDialog = true
+                        self.removeSmoothBacklog(animated: false)
+                        self.player?.jumpToBacklogEntry(index: index)
+                    }
+                )
+                overlay.frame = view.bounds
+                overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                let scale = min(view.bounds.width / max(1, player.stage.width), view.bounds.height / max(1, player.stage.height))
+                overlay.updateLayout(
+                    stageFrame: stageLayer.frame,
+                    stageScale: scale,
+                    displayScale: view.window?.windowScene?.screen.scale ?? traitCollection.displayScale
+                )
+                overlay.alpha = 0
+                view.addSubview(overlay)
+                smoothBacklogView = overlay
+                overlay.scrollToBottom(animated: false)
+                UIView.animate(withDuration: 0.14) { overlay.alpha = 1 }
+            }
+        } else {
+            dismissedBacklogForDialog = false
+            if smoothBacklogView != nil {
+                removeSmoothBacklog(animated: true)
+            }
+        }
+    }
+
+    private func dismissSmoothBacklogAndCloseGame() {
+        dismissedBacklogForDialog = true
+        removeSmoothBacklog(animated: true)
+        player?.closeNativeBacklog()
+    }
+
+    private func removeSmoothBacklog(animated: Bool) {
+        guard let overlay = smoothBacklogView else { return }
+        smoothBacklogView = nil
+        if animated {
+            UIView.animate(withDuration: 0.14, animations: { overlay.alpha = 0 }) { _ in overlay.removeFromSuperview() }
+        } else {
+            overlay.removeFromSuperview()
+        }
+    }
+    #endif
 
     /// Swipe down: the pages read so far, newest at the bottom. A tap closes it.
     @objc private func showBacklog(_ recognizer: UISwipeGestureRecognizer) {
+        #if os(iOS)
+        if smoothBacklogView != nil { return }
+        #endif
         presentBacklog()
     }
 
@@ -841,7 +921,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var scrollAccumY: CGFloat = 0
 
     @objc private func hovered(_ recognizer: UIHoverGestureRecognizer) {
-        guard backlogView == nil, recognizer.state == .began || recognizer.state == .changed else { return }
+        guard smoothBacklogView == nil, backlogView == nil, recognizer.state == .began || recognizer.state == .changed else { return }
         stickPointer.hide()
         player?.hover(at: stagePoint(recognizer))
     }
@@ -877,6 +957,9 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     #endif
 
     @objc private func rightClick(_ recognizer: UITapGestureRecognizer) {
+        #if os(iOS)
+        if smoothBacklogView != nil { dismissSmoothBacklogAndCloseGame(); return }
+        #endif
         if backlogView != nil { return }
         player?.rightClick()
     }
@@ -1111,6 +1194,7 @@ extension ArtemisGameViewController: LaptopInput {
     }
 
     func laptopClick(at point: CGPoint) {
+        if smoothBacklogView != nil { return }
         if backlogView != nil {
             closeBacklog()
             return
@@ -1125,6 +1209,10 @@ extension ArtemisGameViewController: LaptopInput {
     }
 
     func laptopSecondaryClick(at point: CGPoint) {
+        if smoothBacklogView != nil {
+            dismissSmoothBacklogAndCloseGame()
+            return
+        }
         if backlogView != nil {
             closeBacklog()
             return
@@ -1133,23 +1221,29 @@ extension ArtemisGameViewController: LaptopInput {
     }
 
     func laptopScroll(_ steps: Int, at point: CGPoint) {
+        if let smooth = smoothBacklogView {
+            smooth.scrollBy(fraction: CGFloat(-steps) * 0.2)
+            return
+        }
         guard backlogView == nil, let player else { return }
         if player.wait == .stop { _ = player.wheel(steps: steps) }
         else if steps > 0 { presentBacklog() }
     }
 
     func laptopSkip() {
-        guard backlogView == nil, let player else { return }
+        guard smoothBacklogView == nil, backlogView == nil, let player else { return }
         player.setSkipMode(!player.skipMode)
     }
 
     func laptopAuto() {
-        guard backlogView == nil, let player else { return }
+        guard smoothBacklogView == nil, backlogView == nil, let player else { return }
         player.setAutoMode(!player.autoMode)
     }
 
     func laptopBacklog() {
-        if backlogView != nil { closeBacklog() } else { presentBacklog() }
+        if smoothBacklogView != nil { dismissSmoothBacklogAndCloseGame() }
+        else if backlogView != nil { closeBacklog() }
+        else { presentBacklog() }
     }
     func laptopLeave() { presentLeaveQuestion() }
 }
