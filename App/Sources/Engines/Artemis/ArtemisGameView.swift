@@ -21,6 +21,7 @@ private extension UIFont {
 /// code, so leaving returns to the library instead of closing the app.
 final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, UIGestureRecognizerDelegate {
     private let gameFolder: URL
+    private let autoLoadSave: String?
     private let onExit: () -> Void
     /// Lifts the launch cover; called once, after the first frame the display link draws.
     private var onFirstFrame: (() -> Void)?
@@ -56,8 +57,9 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var lastVideoRevision = -1
     let audio = ArtemisAudio()
 
-    init(gameFolder: URL, onFirstFrame: @escaping () -> Void = {}, onExit: @escaping () -> Void) {
+    init(gameFolder: URL, autoLoadSave: String? = nil, onFirstFrame: @escaping () -> Void = {}, onExit: @escaping () -> Void) {
         self.gameFolder = gameFolder
+        self.autoLoadSave = autoLoadSave
         self.onFirstFrame = onFirstFrame
         self.onExit = onExit
         super.init(nibName: nil, bundle: nil)
@@ -88,10 +90,13 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        view.clipsToBounds = true
         stageLayer.masksToBounds = true
         stageLayer.backgroundColor = UIColor.black.cgColor
         stageLayer.anchorPoint = .zero
         view.layer.addSublayer(stageLayer)
+        renderer?.upscaler = ArtemisUpscaler.current
+        renderer?.sharpness = ArtemisUpscaler.currentSharpness
         metalLayer.device = renderer?.device
         metalLayer.pixelFormat = ArtemisMetalRenderer.pixelFormat
         metalLayer.framebufferOnly = false
@@ -210,7 +215,11 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             }
             stageLayer.bounds = CGRect(x: 0, y: 0, width: player.stage.width, height: player.stage.height)
             metalLayer.frame = stageLayer.bounds
+            player.pendingAutoLoadFile = autoLoadSave
             try player.start()
+            if player.pendingAutoLoadFile != nil {
+                player.tryAutoLoadPendingSave(now: 0)
+            }
         } catch {
             NSLog("Artemis: couldn't start: %@", String(describing: error))
             reportedFailure = true
@@ -523,8 +532,10 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         guard size.width > 0, size.height > 0, stageW > 0, stageH > 0 else { return }
         lastStageSize = CGSize(width: stageW, height: stageH)
         lastViewSize = size
-        // Letterbox: fit the stage, centred.
-        let scale = min(size.width / stageW, size.height / stageH)
+        renderer?.upscaler = ArtemisUpscaler.current
+        renderer?.sharpness = ArtemisUpscaler.currentSharpness
+        let scaling = DisplayScaling.current
+        let scale = DisplayScaling.scale(contentSize: CGSize(width: stageW, height: stageH), in: size, mode: scaling)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         stageLayer.anchorPoint = .zero
@@ -535,13 +546,16 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         stageLayer.position = CGPoint(x: (size.width - stageW * scale) / 2,
                                       y: (size.height - stageH * scale) / 2)
         videoLayer?.frame = view.bounds
+        videoLayer?.videoGravity = scaling.isFill ? .resizeAspectFill : .resizeAspect
         softwareVideoLayer?.frame = view.bounds
+        softwareVideoLayer?.contentsGravity = scaling.isFill ? .resizeAspectFill : .resizeAspect
         CATransaction.commit()
         #if os(iOS)
+        let backlog = backlogLayout(for: player)
         smoothBacklogView?.frame = view.bounds
         smoothBacklogView?.updateLayout(
-            stageFrame: stageLayer.frame,
-            stageScale: scale,
+            stageFrame: backlog.frame,
+            stageScale: backlog.scale,
             displayScale: view.window?.windowScene?.screen.scale ?? traitCollection.displayScale
         )
         #endif
@@ -556,6 +570,8 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             needsStage = true
             lastTextState = ""
         }
+        lastFitUIKey = ""
+        syncFitUI(player)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -574,12 +590,17 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             updateStageLayout()
         }
         defer {
-            if let lift = onFirstFrame {
+            if player.pendingAutoLoadFile == nil, let lift = onFirstFrame {
                 onFirstFrame = nil
                 lift()
             }
         }
-        player.update(time: (CACurrentMediaTime() - startTime) * 1000)
+        let elapsed = (CACurrentMediaTime() - startTime) * 1000
+        player.update(time: elapsed)
+        if player.pendingAutoLoadFile != nil {
+            _ = player.tryAutoLoadPendingSave(now: elapsed)
+            if player.pendingAutoLoadFile != nil { return }
+        }
         audio.tick()
         if player.interpreter.state == .finished {
             leave()
@@ -614,8 +635,39 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         #if os(iOS)
         syncSmoothBacklog(player)
         #endif
+        let tweenBeforeFit = player.stage.tweenRevision
+        syncFitUI(player)
+        if player.stage.tweenRevision != tweenBeforeFit { needsStage = true }
         stepSoftwareVideo()
         draw(player)
+    }
+
+    private var lastFitUIKey = ""
+
+    private func syncFitUI(_ player: ArtemisPlayer) {
+        let mode = DisplayScaling.current
+        guard mode == .fillFitUI, view.bounds.width > 0, view.bounds.height > 0 else {
+            if lastFitUIKey != "off" {
+                lastFitUIKey = "off"
+                player.updateFitUITransforms(enabled: false, visibleRect: .zero)
+                needsStage = true
+            }
+            return
+        }
+        #if os(iOS)
+        let suppressMenu = (smoothBacklogView != nil)
+        #else
+        let suppressMenu = false
+        #endif
+        let menuBGMode = DisplayScaling.menuBackgroundMode
+        let visible = stageLayer.convert(view.bounds, from: view.layer)
+        let treeCount = player.stage.root.children.reduce(player.stage.root.children.count) { $0 + $1.children.count }
+        let key = "\(player.stage.presentationCount)|\(treeCount)|\(suppressMenu)|\(menuBGMode.rawValue)|\(Int(visible.minX.rounded()))x\(Int(visible.minY.rounded()))x\(Int(visible.width.rounded()))x\(Int(visible.height.rounded()))"
+        guard key != lastFitUIKey else { return }
+        lastFitUIKey = key
+        player.updateFitUITransforms(enabled: true, visibleRect: visible,
+                                     suppressMenuLayer: suppressMenu,
+                                     menuBackgroundMode: menuBGMode.intValue)
     }
 
     // MARK: Drawing
@@ -671,14 +723,14 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             renderer.prefetch(player.stage.animeFrameImages)
             renderer.render(stage: player.stage, texts: texts, textsVisible: false, into: stageTexture, commandBuffer: buffer)
         }
-        renderer.draw(stageTexture, into: drawable.texture, commandBuffer: buffer)
+        renderer.presentStage(stageTexture, into: drawable.texture, commandBuffer: buffer)
         if let progress, let transition {
             renderer.dissolve(old: oldTexture, over: drawable.texture, progress: progress, rule: transition.rule,
                               vague: transition.vague, commandBuffer: buffer)
         }
         if player.messageTextVisible {
             renderer.renderTexts(texts, stageSize: CGSize(width: player.stage.width, height: player.stage.height),
-                                 into: drawable.texture, commandBuffer: buffer)
+                                 stage: player.stage, into: drawable.texture, commandBuffer: buffer)
         }
         buffer.present(drawable)
         buffer.commit()
@@ -801,6 +853,12 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var dismissedBacklogForDialog = false
     private var lastBacklogDiag = ""
 
+    private func backlogLayout(for player: ArtemisPlayer) -> (frame: CGRect, scale: CGFloat) {
+        let stageSize = CGSize(width: max(1, player.stage.width), height: max(1, player.stage.height))
+        let fitted = DisplayScaling.rect(contentSize: stageSize, in: view.bounds, mode: .fit)
+        return (fitted, fitted.width / stageSize.width)
+    }
+
     private func syncSmoothBacklog(_ player: ArtemisPlayer) {
         if player.wait == .stop || player.stage.layer("500.0.drag") != nil {
             let diag = player.smoothBacklogDiag
@@ -831,10 +889,10 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
                 needsStage = true
                 overlay.frame = view.bounds
                 overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                let scale = min(view.bounds.width / max(1, player.stage.width), view.bounds.height / max(1, player.stage.height))
+                let backlog = backlogLayout(for: player)
                 overlay.updateLayout(
-                    stageFrame: stageLayer.frame,
-                    stageScale: scale,
+                    stageFrame: backlog.frame,
+                    stageScale: backlog.scale,
                     displayScale: view.window?.windowScene?.screen.scale ?? traitCollection.displayScale
                 )
                 overlay.alpha = 0
@@ -1090,7 +1148,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         let avPlayer = AVPlayer(playerItem: item)
         let layer = AVPlayerLayer(player: avPlayer)
         layer.frame = view.bounds
-        layer.videoGravity = .resizeAspect
+        layer.videoGravity = DisplayScaling.current.isFill ? .resizeAspectFill : .resizeAspect
         layer.backgroundColor = UIColor.black.cgColor
         view.layer.addSublayer(layer)
         videoLayer = layer
@@ -1140,7 +1198,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         }
         let layer = CALayer()
         layer.frame = view.bounds
-        layer.contentsGravity = .resizeAspect
+        layer.contentsGravity = DisplayScaling.current.isFill ? .resizeAspectFill : .resizeAspect
         layer.backgroundColor = UIColor.black.cgColor
         view.layer.addSublayer(layer)
         softwareVideo = video
@@ -1187,11 +1245,12 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
 /// SwiftUI wrapper for presenting a game full screen.
 struct ArtemisGameView: UIViewControllerRepresentable {
     let gameFolder: URL
+    var autoLoadSave: String? = nil
     var onFirstFrame: () -> Void = {}
     let onExit: () -> Void
 
     func makeUIViewController(context: Context) -> ArtemisGameViewController {
-        ArtemisGameViewController(gameFolder: gameFolder, onFirstFrame: onFirstFrame, onExit: onExit)
+        ArtemisGameViewController(gameFolder: gameFolder, autoLoadSave: autoLoadSave, onFirstFrame: onFirstFrame, onExit: onExit)
     }
 
     func updateUIViewController(_ controller: ArtemisGameViewController, context: Context) {}

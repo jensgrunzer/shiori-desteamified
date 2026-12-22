@@ -3,6 +3,7 @@
 // https://mozilla.org/MPL/2.0/.
 
 #if os(iOS)
+import ArtemisKit
 import SwiftUI
 
 /// Settings on iPhone and iPad (design A): the Steam account, storage with a bar of what
@@ -15,6 +16,11 @@ struct SettingsScreen: View {
     @State private var signingInToDenpasoft = false
     @State private var uploads = SteamCloudSync.uploadsEnabled
     @State private var metalFX = ShioriKrkrGameViewController.upscalingEnabled
+    @State private var displayScaling = DisplayScaling.current
+    @State private var menuBGMode = DisplayScaling.menuBackgroundMode
+    @State private var artemisUpscaler = ArtemisUpscaler.current
+    @State private var artemisSharpness = Double(ArtemisUpscaler.currentSharpness)
+    @State private var autoContinue = DisplayScaling.autoContinueLatestSave
 
     var body: some View {
         NavigationStack {
@@ -30,15 +36,72 @@ struct SettingsScreen: View {
                     }
                 }
                 Section {
+                    NavigationLink {
+                        CloudSyncSettingsView()
+                    } label: {
+                        HStack {
+                            Label("Cloud Sync (Google Drive / WebDAV)", systemImage: CloudSyncConfig.encrypt ? "lock.icloud" : "cloud")
+                            Spacer()
+                            Text(CloudSyncConfig.isEnabled && CloudSyncConfig.isConfigured
+                                 ? CloudSyncConfig.provider.shortName + (CloudSyncConfig.encrypt ? " (AES)" : "")
+                                 : "Off")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Toggle(isOn: $uploads) {
                         Label("Upload Saves to Steam Cloud", systemImage: "icloud.and.arrow.up")
                     }
                 } header: {
                     Text("Saves")
                 } footer: {
-                    Text("Saves upload when a game closes and replace older copies in Steam Cloud, which Shiori backs up first.")
+                    Text("Cloud Sync mirrors saves and shiori_playtime.json with Google Drive or WebDAV (Koofr, InfiniCLOUD, Nextcloud) with optional AES-256 encryption, working alongside iCloud.")
                 }
                 Section {
+                    Picker(selection: $displayScaling) {
+                        ForEach(DisplayScaling.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    } label: {
+                        Label("Screen Scaling", systemImage: "aspectratio")
+                    }
+                    if displayScaling == .fillFitUI {
+                        Picker(selection: $menuBGMode) {
+                            ForEach(DisplayScaling.MenuBackgroundMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        } label: {
+                            Label("Menu Backgrounds", systemImage: "photo.on.rectangle.angled")
+                        }
+                        if menuBGMode != .fit {
+                            Text(menuBGMode == .crop
+                                 ? "Experimental: great on illustrated Title screens, but may misalign controls against baked-in panel frames on Save/Load/Config."
+                                 : "Experimental: stretches menu backgrounds vertically (~24% on iPad) while keeping buttons, thumbnails, and text undistorted at their row positions. Closely stacked widgets may shift slightly.")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    Picker(selection: $artemisUpscaler) {
+                        ForEach(ArtemisUpscaler.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    } label: {
+                        Label("Artemis Upscaler", systemImage: "wand.and.stars")
+                    }
+                    if artemisUpscaler.supportsSharpness {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Sharpness")
+                                Spacer()
+                                Text("\(Int((artemisSharpness * 100).rounded()))%")
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            Slider(value: $artemisSharpness, in: 0 ... 1, step: 0.05)
+                        }
+                    }
+                    Toggle(isOn: $autoContinue) {
+                        Label("Skip Menu (Auto-Continue)", systemImage: "arrow.uturn.right.circle")
+                    }
                     Toggle(isOn: $metalFX) {
                         Label("MetalFX Upscaling", systemImage: "sparkles.tv")
                     }
@@ -46,7 +109,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Engines")
                 } footer: {
-                    Text("Sharpens KiriKiri games drawn at 720p. Applies the next time a game starts.")
+                    Text("Fill Screen crops overhanging edges on Artemis, KiriKiri, CatSystem, and Luca games. Fill + Fit UI keeps Artemis dialogue boxes, toolbars, choices, and menus fully visible inside the cropped display while keeping dialog dimmer vignettes full-screen. Full-Bleed Menu Backgrounds extends this to Title, Save/Load, Config, and Extra backdrops (may misalign buttons against baked-in panel art in some games). Artemis Upscaler filters stage images while keeping Retina text untouched; FSR 1.0 (EASU + RCAS) is recommended for sharp line art. Applies the next time a game starts.")
                 }
                 Section {
                     Toggle(isOn: Binding(get: { PlayerReports.shared.isSharing }, set: { PlayerReports.shared.isSharing = $0 })) {
@@ -75,6 +138,11 @@ struct SettingsScreen: View {
             }
             .onChange(of: uploads) { _, on in SteamCloudSync.uploadsEnabled = on }
             .onChange(of: metalFX) { _, on in ShioriKrkrGameViewController.upscalingEnabled = on }
+            .onChange(of: displayScaling) { _, mode in DisplayScaling.current = mode }
+            .onChange(of: menuBGMode) { _, mode in DisplayScaling.menuBackgroundMode = mode }
+            .onChange(of: artemisUpscaler) { _, mode in ArtemisUpscaler.current = mode }
+            .onChange(of: artemisSharpness) { _, value in ArtemisUpscaler.currentSharpness = Float(value) }
+            .onChange(of: autoContinue) { _, on in DisplayScaling.autoContinueLatestSave = on }
         }
     }
 

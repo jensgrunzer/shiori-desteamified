@@ -12,6 +12,7 @@ struct SavesSection: View {
     let record: GameRecord
     @Environment(GameLibrary.self) private var games
     @State private var iCloud = false
+    @State private var cloudGame = true
     @State private var steamCloud = false
     @State private var syncRequested = false
     @State private var confirmingErase = false
@@ -20,7 +21,12 @@ struct SavesSection: View {
 
     private var appID: UInt32 { game.appID }
     private var history: PlayHistory { .shared }
-    private var syncing: Bool { games.saveSync[appID] == .syncing || games.steamCloud[appID] == .syncing }
+    private var syncing: Bool {
+        games.saveSync[appID] == .syncing
+            || games.iCloudSync[appID] == .syncing
+            || games.cloudSync[appID] == .syncing
+            || games.steamCloud[appID] == .syncing
+    }
 
     /// Artemis, Luca and CatSystem2 saves are Shiori's own format; KiriKiri's and Siglus's are
     /// the PC's, and sync when the game's cloud rules name its save folder.
@@ -35,9 +41,31 @@ struct SavesSection: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(isOn: $iCloud) { Label("iCloud", systemImage: "icloud") }
                     if iCloud {
-                        Text(GameText.sync(games.saveSync[appID]))
+                        let st = games.iCloudSync[appID] ?? games.saveSync[appID]
+                        Text(GameText.sync(st))
                             .font(.footnote)
-                            .foregroundStyle(syncColour(games.saveSync[appID]))
+                            .foregroundStyle(syncColour(st))
+                    }
+                }
+            }
+            if CloudSyncConfig.isEnabled && CloudSyncConfig.isConfigured {
+                GamePageRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle(isOn: $cloudGame) {
+                            HStack(spacing: 6) {
+                                Label(CloudSyncConfig.provider.shortName, systemImage: CloudSyncConfig.encrypt ? "lock.shield" : "externaldrive.connected.to.line.below")
+                                if CloudSyncConfig.encrypt {
+                                    Text("AES-256")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if cloudGame {
+                            Text(GameText.sync(games.cloudSync[appID]))
+                                .font(.footnote)
+                                .foregroundStyle(syncColour(games.cloudSync[appID]))
+                        }
                     }
                 }
             }
@@ -79,6 +107,7 @@ struct SavesSection: View {
         }
         .onAppear(perform: loadToggles)
         .onChange(of: iCloud) { _, on in setICloud(on) }
+        .onChange(of: cloudGame) { _, on in setCloudGame(on) }
         .onChange(of: steamCloud) { _, on in setSteamCloud(on) }
         .onChange(of: syncing) { _, now in if !now { syncRequested = false; refreshSaves() } }
         .task(id: appID) { refreshSaves() }
@@ -152,12 +181,20 @@ struct SavesSection: View {
 
     private func loadToggles() {
         iCloud = games.isCloudSaveEnabled(appID)
+        cloudGame = CloudSyncConfig.isGameEnabled(appID)
         steamCloud = games.isSteamCloudEnabled(appID)
     }
 
     /// Only a change the player made: loading the toggles mustn't start a sync.
     private func setICloud(_ on: Bool) {
         if on != games.isCloudSaveEnabled(appID) { games.setCloudSave(appID, enabled: on) }
+    }
+
+    private func setCloudGame(_ on: Bool) {
+        if on != CloudSyncConfig.isGameEnabled(appID) {
+            CloudSyncConfig.setGameEnabled(appID, on)
+            if on { Task { await games.syncSaves(appID: appID, direction: .both) } }
+        }
     }
 
     private func setSteamCloud(_ on: Bool) {

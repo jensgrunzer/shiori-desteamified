@@ -283,6 +283,8 @@ final class PlaytimeTracker {
         }
 
         let total = devices.values.reduce(Int64(0)) { $0 + max(0, $1.seconds) }
+        let nonPlayniteTotal = devices.filter { !$0.key.lowercased().hasPrefix("playnite-") }
+            .values.reduce(Int64(0)) { $0 + max(0, $1.seconds) }
         let latest = devices.values.map(\.lastPlayed).max() ?? now
         let record = Record(
             appID: session.appID,
@@ -290,7 +292,7 @@ final class PlaytimeTracker {
             vndbID: session.vndbID ?? existing?.vndbID,
             name: session.name,
             engine: session.engine ?? existing?.engine,
-            ipadSeconds: total,
+            ipadSeconds: nonPlayniteTotal,
             lastPlayed: latest,
             updatedAt: now,
             devices: devices

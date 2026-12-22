@@ -244,7 +244,7 @@ struct RootView: View {
             }
             .fullScreenCover(item: $games.artemisSession) { session in
                 CoveredGame(art: session.cover) { firstFrame in
-                    ArtemisGameView(gameFolder: session.folder, onFirstFrame: firstFrame) { games.artemisSession = nil }
+                    ArtemisGameView(gameFolder: session.folder, autoLoadSave: session.autoLoadSave, onFirstFrame: firstFrame) { games.artemisSession = nil }
                         .ignoresSafeArea()
                 }
             }

@@ -173,6 +173,7 @@ final class CatSystemGameViewController: UIViewController, UIGestureRecognizerDe
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        view.clipsToBounds = true
         stage.bounds = CGRect(origin: .zero, size: stageSize)
         stage.clipsToBounds = true
         stage.backgroundColor = .black
@@ -294,7 +295,7 @@ final class CatSystemGameViewController: UIViewController, UIGestureRecognizerDe
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = view.bounds.size
-        let scale = min(size.width / stageSize.width, size.height / stageSize.height)
+        let scale = DisplayScaling.scale(contentSize: stageSize, in: size)
         stage.transform = CGAffineTransform(scaleX: scale, y: scale)
         stage.center = CGPoint(x: size.width / 2, y: size.height / 2)
         // Text drawn sharp at the scaled size.

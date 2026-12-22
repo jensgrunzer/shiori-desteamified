@@ -137,6 +137,7 @@ final class LucaGameViewController: UIViewController, UIGestureRecognizerDelegat
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        view.clipsToBounds = true
         // The stage draws with Metal (LucaRenderer); text, choices and menus sit over it.
         renderer = LucaRenderer()
         if let renderer { view.layer.addSublayer(renderer.layer) }
@@ -552,9 +553,7 @@ final class LucaGameViewController: UIViewController, UIGestureRecognizerDelegat
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = view.bounds.size
-        let scale = min(size.width / stageSize.width, size.height / stageSize.height)
-        let frame = CGRect(x: (size.width - stageSize.width * scale) / 2, y: (size.height - stageSize.height * scale) / 2,
-                           width: stageSize.width * scale, height: stageSize.height * scale)
+        let frame = DisplayScaling.rect(contentSize: stageSize, in: view.bounds)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let renderer {

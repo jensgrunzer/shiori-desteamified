@@ -202,6 +202,7 @@ final class ShioriKrkrGameViewController: UIViewController {
     private let onExit: () -> Void
     private var api: UnsafePointer<shiorikrkr_api_t>?
     private var presenter: ShioriKrkrPresenter?
+    private var displayScaling: DisplayScaling = .fit
     private var displayLink: CADisplayLink?
     private var ticking = false
     private var leaving = false
@@ -259,7 +260,9 @@ final class ShioriKrkrGameViewController: UIViewController {
     override var prefersHomeIndicatorAutoHidden: Bool { true }
 
     override func loadView() {
-        let presenter = ShioriKrkrPresenter(upscaling: Self.upscalingEnabled)
+        let scaling = DisplayScaling.current
+        self.displayScaling = scaling
+        let presenter = ShioriKrkrPresenter(upscaling: Self.upscalingEnabled, scaling: scaling)
         self.presenter = presenter
         view = presenter.view
         view.backgroundColor = .black
@@ -489,7 +492,7 @@ final class ShioriKrkrGameViewController: UIViewController {
     /// Where the game sits in the view (aspect-fitted, as the presenter draws it).
     private var gameRect: CGRect {
         guard frameSize.width > 0, frameSize.height > 0 else { return view.bounds }
-        return AVMakeRect(aspectRatio: frameSize, insideRect: view.bounds)
+        return DisplayScaling.rect(contentSize: frameSize, in: view.bounds, mode: displayScaling)
     }
 
     /// A point in the view as a fraction of the game's frame (where the presenter draws it).

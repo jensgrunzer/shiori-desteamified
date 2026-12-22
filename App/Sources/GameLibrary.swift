@@ -693,6 +693,9 @@ final class GameLibrary {
     /// The game being launched and how far along, until the game takes over the screen.
     private(set) var launching: (appID: UInt32, phase: LaunchPhase)?
 
+    var iCloudSync: [UInt32: SaveSyncState] = [:]
+    var cloudSync: [UInt32: SaveSyncState] = [:]
+
     func launchPhase(for appID: UInt32) -> LaunchPhase? {
         launching?.appID == appID ? launching?.phase : nil
     }
@@ -709,18 +712,55 @@ final class GameLibrary {
     /// Syncs one game's saves with iCloud off the main thread and records the outcome.
     /// A sync already running for the game is waited for first, so two never overlap.
     func syncSaves(appID: UInt32, direction: SaveSync.Direction) async {
-        guard isCloudSaveEnabled(appID), case let .installed(record) = statuses[appID] else { return }
+        let runICloud = isCloudSaveEnabled(appID)
+        let runCloud = CloudSyncConfig.isEnabled && CloudSyncConfig.isConfigured && CloudSyncConfig.isGameEnabled(appID)
+        guard (runICloud || runCloud), case let .installed(record) = statuses[appID] else { return }
         if let running = syncTasks[appID] { await running.value }
-        let saves = folder(appID: appID, name: record.name).appendingPathComponent("saves", isDirectory: true)
+
+        let gameFolder = folder(appID: appID, name: record.name)
+        let saves = gameFolder.appendingPathComponent("saves", isDirectory: true)
+        let gameKey = CloudSyncConfig.gameKey(for: gameFolder)
+        let cloudSnap = runCloud ? CloudSyncConfig.snapshot() : nil
+
         saveSync[appID] = .syncing
+        if runICloud { iCloudSync[appID] = .syncing }
+        if runCloud { cloudSync[appID] = .syncing }
+
         let started = Date()
-        let task = Task.detached(priority: .userInitiated) {
-            (SavePushLedger.newestSave(in: saves), Self.syncNow(appID: appID, saves: saves, direction: direction))
+        let task = Task.detached(priority: .userInitiated) { () -> (Date?, Result<SaveSync.Result, Error>?, Result<CloudFolderSync.Outcome, Error>?) in
+            let newest = SavePushLedger.newestSave(in: saves)
+            let iCloudOutcome = runICloud ? Self.syncNow(appID: appID, saves: saves, direction: direction) : nil
+            let cloudOutcome: Result<CloudFolderSync.Outcome, Error>?
+            if let cloudSnap {
+                cloudOutcome = await CloudFolderSync.sync(savesFolder: saves, gameKey: gameKey, direction: direction, config: cloudSnap)
+            } else {
+                cloudOutcome = nil
+            }
+            return (newest, iCloudOutcome, cloudOutcome)
         }
         syncTasks[appID] = Task { _ = await task.value }
-        let (newest, outcome) = await task.value
+        let (newest, iCloudOutcome, cloudOutcome) = await task.value
         syncTasks[appID] = nil
-        noteSyncOutcome(outcome, for: appID, pushed: direction == .pull ? nil : (started, newest))
+
+        if let iCloudOutcome {
+            noteSyncOutcome(iCloudOutcome, for: appID, pushed: direction == .pull ? nil : (started, newest))
+        }
+        if let cloudOutcome {
+            switch cloudOutcome {
+            case let .success(result):
+                cloudSync[appID] = .synced(.now, result.summary)
+                await PlaytimeTracker.shared.refresh(appID: appID, gameFolder: gameFolder)
+                log.notice("Cloud sync \(appID): \(result.summary, privacy: .public)")
+                // If iCloud isn't available (e.g. LiveContainer) or disabled, reflect Cloud Sync on saveSync badge.
+                if !runICloud || iCloudSync[appID] == .unavailable {
+                    saveSync[appID] = .synced(.now, result.summary)
+                }
+            case let .failure(error):
+                cloudSync[appID] = .failed(error.localizedDescription)
+                saveSync[appID] = .failed(error.localizedDescription)
+                log.error("Cloud sync \(appID) failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     private var syncTasks: [UInt32: Task<Void, Never>] = [:]
@@ -756,16 +796,21 @@ final class GameLibrary {
 
     /// Pushes the game's saves to iCloud if any are newer than its last iCloud push.
     func catchUpICloud(appID: UInt32) async {
-        guard isCloudSaveEnabled(appID), let saves = savesFolder(appID) else { return }
-        switch await Self.ledgerCheck(.iCloud, appID: appID, saves: saves) {
-        case .upToDate:
-            return
-        case let .pending(newest, lastPush):
-            log.notice("Catch-up \(appID): saves from \(newest, privacy: .public) never reached iCloud (last push \(lastPush?.description ?? "none", privacy: .public)); pushing")
-        case let .unknown(newest):
-            log.notice("Catch-up \(appID): no iCloud push recorded (newest save \(newest, privacy: .public)); pushing")
+        guard let saves = savesFolder(appID) else { return }
+        var needsPush = false
+        if isCloudSaveEnabled(appID) {
+            switch await Self.ledgerCheck(.iCloud, appID: appID, saves: saves) {
+            case .upToDate: break
+            case .pending, .unknown: needsPush = true
+            }
         }
-        await syncSaves(appID: appID, direction: .push)
+        if CloudSyncConfig.isEnabled, CloudSyncConfig.isConfigured, CloudSyncConfig.isGameEnabled(appID),
+           CloudFolderSync.hasPendingPush(savesFolder: saves, encrypt: CloudSyncConfig.encrypt) {
+            needsPush = true
+        }
+        if needsPush {
+            await syncSaves(appID: appID, direction: .push)
+        }
     }
 
     private var steamCatchUps: [UInt32: Task<Void, Never>] = [:]
@@ -996,13 +1041,18 @@ final class GameLibrary {
     private func noteSyncOutcome(_ outcome: Result<SaveSync.Result, Error>, for appID: UInt32, pushed: (at: Date, newest: Date?)? = nil) {
         switch outcome {
         case let .success(result):
+            iCloudSync[appID] = .synced(.now, result.summary)
             saveSync[appID] = .synced(.now, result.summary)
             log.notice("Saves \(appID): \(result.summary, privacy: .public)")
             if let pushed { SavePushLedger.record(.iCloud, appID: appID, pushedAt: pushed.at, newestSave: pushed.newest) }
         case let .failure(error as SaveSync.Error) where error == .unavailable:
-            saveSync[appID] = .unavailable
+            iCloudSync[appID] = .unavailable
+            if !(CloudSyncConfig.isEnabled && CloudSyncConfig.isConfigured && CloudSyncConfig.isGameEnabled(appID)) {
+                saveSync[appID] = .unavailable
+            }
             log.notice("Saves \(appID): iCloud isn't available, nothing synced")
         case let .failure(error):
+            iCloudSync[appID] = .failed(error.localizedDescription)
             saveSync[appID] = .failed(error.localizedDescription)
             log.error("Save sync \(appID) failed: \(String(describing: error), privacy: .public)")
         }
@@ -1068,6 +1118,8 @@ final class GameLibrary {
     struct ArtemisSession: Identifiable {
         let appID: UInt32
         let folder: URL
+        /// Optional save filename inside `saves/` to load after boot (skips title menu).
+        var autoLoadSave: String? = nil
         /// Shown until the game draws its first frame, like Ren'Py's launch cover.
         var cover = LaunchCover.Art()
         var id: UInt32 { appID }
@@ -1129,7 +1181,7 @@ final class GameLibrary {
     }
 
     /// Hands the app over to the game. Never returns: the app exits when the game quits.
-    func play(appID: UInt32) {
+    func play(appID: UInt32, autoLoadSave: String? = nil) {
         guard playBlocker(appID: appID) == nil, tasks[appID] == nil, launching == nil,
               case let .installed(record) = statuses[appID], let engine = record.engine
         else { return }
@@ -1180,7 +1232,17 @@ final class GameLibrary {
                 } else if engine.engine == "catsystem2" {
                     catSystemSession = ArtemisSession(appID: appID, folder: folder, cover: art)
                 } else {
-                    artemisSession = ArtemisSession(appID: appID, folder: folder, cover: art)
+                    let targetSave: String?
+                    if autoLoadSave == ArtemisLatestSave.latestToken {
+                        targetSave = ArtemisLatestSave.find(in: folder)?.fileName
+                    } else if let explicit = autoLoadSave {
+                        targetSave = explicit.isEmpty ? nil : explicit
+                    } else if DisplayScaling.autoContinueLatestSave {
+                        targetSave = ArtemisLatestSave.find(in: folder)?.fileName
+                    } else {
+                        targetSave = nil
+                    }
+                    artemisSession = ArtemisSession(appID: appID, folder: folder, autoLoadSave: targetSave, cover: art)
                 }
                 // Home's "last played" (synced) changes once the launch cover has slid over the
                 // library, so Continue Playing doesn't reshuffle under the finger.

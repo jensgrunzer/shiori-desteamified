@@ -42,7 +42,7 @@ final class ShioriKrkrPresenter {
         }
     }
 
-    init(upscaling: Bool) {
+    init(upscaling: Bool, scaling: DisplayScaling = .current) {
         let view = LayerView()
         self.view = view
         let metalLayer = view.layer as! CAMetalLayer
@@ -54,7 +54,7 @@ final class ShioriKrkrPresenter {
         metalLayer.maximumDrawableCount = 3
         layer = metalLayer
         device = metalDevice
-        renderer = metalDevice.flatMap { Renderer(device: $0, layer: metalLayer, upscaling: upscaling) }
+        renderer = metalDevice.flatMap { Renderer(device: $0, layer: metalLayer, upscaling: upscaling, scaling: scaling) }
         view.onLayout = { [weak self] in self?.resize() }
     }
 
@@ -127,6 +127,7 @@ private final class Renderer: @unchecked Sendable {
     private let pipeline: MTLRenderPipelineState
     private let sampler: MTLSamplerState
     private let upscaling: Bool
+    private let scaling: DisplayScaling
     private let queue = DispatchQueue(label: "com.owencramer.shiori.krkr-presenter", qos: .userInteractive)
 
     private let lock = NSLock()
@@ -164,7 +165,7 @@ private final class Renderer: @unchecked Sendable {
         }
         """
 
-    init?(device: MTLDevice, layer: CAMetalLayer, upscaling: Bool) {
+    init?(device: MTLDevice, layer: CAMetalLayer, upscaling: Bool, scaling: DisplayScaling) {
         guard let commandQueue = device.makeCommandQueue(),
               let library = try? device.makeLibrary(source: Self.shaderSource, options: nil) else { return nil }
         let descriptor = MTLRenderPipelineDescriptor()
@@ -182,6 +183,7 @@ private final class Renderer: @unchecked Sendable {
         self.pipeline = pipeline
         self.sampler = sampler
         self.upscaling = upscaling
+        self.scaling = scaling
     }
 
     /// The newest frame, replacing one not yet shown; returns at once.
@@ -254,10 +256,11 @@ private final class Renderer: @unchecked Sendable {
         guard let drawable = layer.nextDrawable() else { return }
         let waited = CACurrentMediaTime() - waitStart
 
-        // Where the game goes: aspect-fitted, in drawable pixels.
+        // Where the game goes: fitted or cropped to fill, in drawable pixels.
         let target = CGSize(width: drawable.texture.width, height: drawable.texture.height)
-        let fitted = AVMakeRect(aspectRatio: CGSize(width: frame.width, height: frame.height),
-                                insideRect: CGRect(origin: .zero, size: target)).integral
+        let fitted = DisplayScaling.rect(contentSize: CGSize(width: frame.width, height: frame.height),
+                                         in: CGRect(origin: .zero, size: target),
+                                         mode: scaling).integral
         var source: MTLTexture = frame.texture
         if !fresh, let last = lastSource {
             source = last
