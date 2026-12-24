@@ -1,16 +1,24 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 // If a copy of the MPL was not distributed with this file, You can obtain one at
-// https://mozilla.org/MPL/2.0/.
+// https://mozilla.org/MPL/2.0/
 
 #if os(iOS)
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct PendingRemoteSave {
+    let server: RemoteWebDAVServer
+    let url: URL
+    let name: String
+}
 
 /// Your progress: when you last played or saved, how many saves there are, and where they
-/// sync (iCloud between your devices, Steam Cloud with the PC), with Sync Now.
+/// sync (iCloud between your devices, Steam Cloud with the PC), with Sync Now and folder import.
 struct SavesSection: View {
     let game: LibraryGame
     let record: GameRecord
     @Environment(GameLibrary.self) private var games
+    @Environment(RemoteLibraryStore.self) private var remoteStore
     @State private var iCloud = false
     @State private var cloudGame = true
     @State private var steamCloud = false
@@ -18,6 +26,17 @@ struct SavesSection: View {
     @State private var confirmingErase = false
     @State private var erasing = false
     @State private var eraseError: String?
+
+    @State private var showingImportSource = false
+    @State private var showingSaveFolderPicker = false
+    @State private var showingRemoteSavePicker = false
+    @State private var pendingLocalSaveFolder: URL?
+    @State private var pendingRemoteSave: PendingRemoteSave?
+    @State private var showingImportMode = false
+    @State private var importingSaves = false
+    @State private var importProgressText = ""
+    @State private var importSummary: String?
+    @State private var importError: String?
 
     private var appID: UInt32 { game.appID }
     private var history: PlayHistory { .shared }
@@ -28,8 +47,6 @@ struct SavesSection: View {
             || games.steamCloud[appID] == .syncing
     }
 
-    /// Artemis, Luca and CatSystem2 saves are Shiori's own format; KiriKiri's and Siglus's are
-    /// the PC's, and sync when the game's cloud rules name its save folder.
     private var engineUsesSteamCloud: Bool { games.usesSteamCloud(appID) }
 
     var body: some View {
@@ -37,64 +54,37 @@ struct SavesSection: View {
             lastPlayedRow
             playtimeRow
             saveCountRow
-            GamePageRow {
-                VStack(alignment: .leading, spacing: 2) {
-                    Toggle(isOn: $iCloud) { Label("iCloud", systemImage: "icloud") }
-                    if iCloud {
-                        let st = games.iCloudSync[appID] ?? games.saveSync[appID]
-                        Text(GameText.sync(st))
-                            .font(.footnote)
-                            .foregroundStyle(syncColour(st))
-                    }
-                }
-            }
+            iCloudRow
             if CloudSyncConfig.isEnabled && CloudSyncConfig.isConfigured {
-                GamePageRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Toggle(isOn: $cloudGame) {
-                            HStack(spacing: 6) {
-                                Label(CloudSyncConfig.provider.shortName, systemImage: CloudSyncConfig.encrypt ? "lock.shield" : "externaldrive.connected.to.line.below")
-                                if CloudSyncConfig.encrypt {
-                                    Text("AES-256")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        if cloudGame {
-                            Text(GameText.sync(games.cloudSync[appID]))
-                                .font(.footnote)
-                                .foregroundStyle(syncColour(games.cloudSync[appID]))
-                        }
-                    }
-                }
+                cloudSyncRow
             }
             if !LocalGameID.isLocal(appID) {
                 steamCloudRow
             }
-            GamePageRow {
-                Button(action: syncNow) {
-                    HStack {
-                        Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                        Spacer()
-                        if syncRequested && syncing { ProgressView() }
-                    }
-                    .contentShape(.rect)
+            syncNowRow
+            importSavesRow
+            if importingSaves && !importProgressText.isEmpty {
+                GamePageRow {
+                    Text(importProgressText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .disabled(syncing)
             }
-            GamePageRow {
-                Button(role: .destructive) { confirmingErase = true } label: {
-                    HStack {
-                        Label("Erase Saves", systemImage: "trash")
-                        Spacer()
-                        if erasing { ProgressView() }
-                    }
-                    .contentShape(.rect)
-                }
-                .disabled(syncing || erasing || games.runningGameAppID == appID)
-            }
+            eraseSavesRow
         }
+        .modifier(SaveImportPresenter(
+            folderLabel: games.folder(appID: appID, name: game.name).lastPathComponent,
+            showingImportSource: $showingImportSource,
+            showingSaveFolderPicker: $showingSaveFolderPicker,
+            showingRemoteSavePicker: $showingRemoteSavePicker,
+            showingImportMode: $showingImportMode,
+            pendingLocalSaveFolder: $pendingLocalSaveFolder,
+            pendingRemoteSave: $pendingRemoteSave,
+            importSummary: $importSummary,
+            importError: $importError,
+            onConfirmMode: runPendingSaveImport
+        ))
         .confirmationDialog("Erase saves for \(game.name)?", isPresented: $confirmingErase, titleVisibility: .visible) {
             Button("Erase Saves", role: .destructive, action: erase)
         } message: {
@@ -113,7 +103,84 @@ struct SavesSection: View {
         .task(id: appID) { refreshSaves() }
     }
 
-    /// Only once there's something to say (a launch from Shiori or a save).
+    private var iCloudRow: some View {
+        GamePageRow {
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle(isOn: $iCloud) { Label("iCloud", systemImage: "icloud") }
+                if iCloud {
+                    let st = games.iCloudSync[appID] ?? games.saveSync[appID]
+                    Text(GameText.sync(st))
+                        .font(.footnote)
+                        .foregroundStyle(syncColour(st))
+                }
+            }
+        }
+    }
+
+    private var cloudSyncRow: some View {
+        GamePageRow {
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle(isOn: $cloudGame) {
+                    HStack(spacing: 6) {
+                        Label(CloudSyncConfig.provider.shortName, systemImage: CloudSyncConfig.encrypt ? "lock.shield" : "externaldrive.connected.to.line.below")
+                        if CloudSyncConfig.encrypt {
+                            Text("AES-256")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if cloudGame {
+                    Text(GameText.sync(games.cloudSync[appID]))
+                        .font(.footnote)
+                        .foregroundStyle(syncColour(games.cloudSync[appID]))
+                }
+            }
+        }
+    }
+
+    private var syncNowRow: some View {
+        GamePageRow {
+            Button(action: syncNow) {
+                HStack {
+                    Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                    Spacer()
+                    if syncRequested && syncing { ProgressView() }
+                }
+                .contentShape(.rect)
+            }
+            .disabled(syncing)
+        }
+    }
+
+    private var importSavesRow: some View {
+        GamePageRow {
+            Button { showingImportSource = true } label: {
+                HStack {
+                    Label("Import Save Folder...", systemImage: "tray.and.arrow.down")
+                    Spacer()
+                    if importingSaves { ProgressView().controlSize(.small) }
+                }
+                .contentShape(.rect)
+            }
+            .disabled(syncing || erasing || importingSaves || games.runningGameAppID == appID)
+        }
+    }
+
+    private var eraseSavesRow: some View {
+        GamePageRow {
+            Button(role: .destructive) { confirmingErase = true } label: {
+                HStack {
+                    Label("Erase Saves", systemImage: "trash")
+                    Spacer()
+                    if erasing { ProgressView() }
+                }
+                .contentShape(.rect)
+            }
+            .disabled(syncing || erasing || importingSaves || games.runningGameAppID == appID)
+        }
+    }
+
     @ViewBuilder private var lastPlayedRow: some View {
         if let activity = history.lastActivity(appID) {
             GamePageValueRow(title: activity.kind == .saved ? "Last saved" : "Last played",
@@ -185,7 +252,6 @@ struct SavesSection: View {
         steamCloud = games.isSteamCloudEnabled(appID)
     }
 
-    /// Only a change the player made: loading the toggles mustn't start a sync.
     private func setICloud(_ on: Bool) {
         if on != games.isCloudSaveEnabled(appID) { games.setCloudSave(appID, enabled: on) }
     }
@@ -204,6 +270,51 @@ struct SavesSection: View {
     private var eraseMessage: String {
         let base = "Saves, settings and read text are erased here, in iCloud and on your other devices."
         return engineUsesSteamCloud && steamCloud ? base + " Steam Cloud saves download again when you play." : base
+    }
+
+    private func runPendingSaveImport(mode: SaveImportMode) {
+        let savesURL = games.folder(appID: appID, name: game.name).appendingPathComponent("saves", isDirectory: true)
+        let localURL = pendingLocalSaveFolder
+        let remote = pendingRemoteSave
+        pendingLocalSaveFolder = nil
+        pendingRemoteSave = nil
+
+        importingSaves = true
+        importProgressText = "Preparing save import..."
+        Task {
+            do {
+                let result: SaveImportResult
+                if let localURL {
+                    result = try await SaveImporter.importLocalFolder(localURL, into: savesURL, mode: mode)
+                } else if let remote {
+                    let pw = remoteStore.password(for: remote.server.id)
+                    result = try await SaveImporter.importRemoteFolder(
+                        folderURL: remote.url,
+                        server: remote.server,
+                        password: pw,
+                        into: savesURL,
+                        mode: mode
+                    ) { done, total, name in
+                        Task { @MainActor in
+                            importProgressText = "Downloading (\(done)/\(total)): \(name)"
+                        }
+                    }
+                } else {
+                    importingSaves = false
+                    return
+                }
+                let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(min(result.bytesCopied, UInt64(Int64.max))), countStyle: .file)
+                let backupNote = result.backedUpCount > 0
+                    ? " Backed up \(result.backedUpCount) existing file(s) to saves/conflicts/."
+                    : ""
+                importSummary = "Copied \(result.fileCount) file(s) (\(sizeStr)) into saves/.\(backupNote)"
+                refreshSaves()
+            } catch {
+                importError = error.localizedDescription
+            }
+            importingSaves = false
+            importProgressText = ""
+        }
     }
 
     private func erase() {
@@ -227,6 +338,88 @@ struct SavesSection: View {
             await history.refreshSaves(appID: appID, folder: folder, engine: engine)
             await PlaytimeTracker.shared.refresh(appID: appID, gameFolder: folder)
         }
+    }
+}
+
+private struct SaveImportPresenter: ViewModifier {
+    let folderLabel: String
+    @Binding var showingImportSource: Bool
+    @Binding var showingSaveFolderPicker: Bool
+    @Binding var showingRemoteSavePicker: Bool
+    @Binding var showingImportMode: Bool
+    @Binding var pendingLocalSaveFolder: URL?
+    @Binding var pendingRemoteSave: PendingRemoteSave?
+    @Binding var importSummary: String?
+    @Binding var importError: String?
+    let onConfirmMode: (SaveImportMode) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("Import Save Folder", isPresented: $showingImportSource, titleVisibility: .visible) {
+                Button("From Files Folder...") {
+                    showingSaveFolderPicker = true
+                }
+                Button("From Server (npx serve / WebDAV)...") {
+                    showingRemoteSavePicker = true
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Copies save files into \(folderLabel)/saves.")
+            }
+            .confirmationDialog("How should existing saves be handled?", isPresented: $showingImportMode, titleVisibility: .visible) {
+                Button("Merge (Backup Overwritten)") {
+                    onConfirmMode(.merge)
+                }
+                Button("Replace Saves (Backup Existing)", role: .destructive) {
+                    onConfirmMode(.replace)
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingLocalSaveFolder = nil
+                    pendingRemoteSave = nil
+                }
+            } message: {
+                Text("Any existing save files that get replaced are backed up under saves/conflicts/.")
+            }
+            .fileImporter(
+                isPresented: $showingSaveFolderPicker,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case let .success(urls):
+                    guard let url = urls.first else { return }
+                    pendingLocalSaveFolder = url
+                    pendingRemoteSave = nil
+                    showingImportMode = true
+                case let .failure(error):
+                    importError = error.localizedDescription
+                }
+            }
+            .sheet(isPresented: $showingRemoteSavePicker) {
+                NavigationStack {
+                    RemoteWebDAVBrowserView(onPickRemoteSaveFolder: { server, url, name in
+                        showingRemoteSavePicker = false
+                        pendingRemoteSave = PendingRemoteSave(server: server, url: url, name: name)
+                        pendingLocalSaveFolder = nil
+                        showingImportMode = true
+                    })
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { showingRemoteSavePicker = false }
+                        }
+                    }
+                }
+            }
+            .alert("Saves Imported", isPresented: Binding(get: { importSummary != nil }, set: { if !$0 { importSummary = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(importSummary ?? "")
+            }
+            .alert("Couldn't Import Saves", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(importError ?? "")
+            }
     }
 }
 #endif

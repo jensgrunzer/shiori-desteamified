@@ -20,6 +20,11 @@ struct ShioriApp: App {
     @State private var patchList = PatchListStore()
     @State private var patchInstaller: PatchInstaller
     @State private var vndb: VNDBAccountStore
+    @State private var remoteLibrary = RemoteLibraryStore()
+    #if os(iOS)
+    @State private var remoteInstaller = RemoteInstallManager()
+    @State private var bcdHandoff = BCDHandoffStore()
+    #endif
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -77,6 +82,11 @@ struct ShioriApp: App {
                 .environment(patchInstaller)
                 .environment(steam.artwork)
                 .environment(vndb)
+                .environment(remoteLibrary)
+                #if os(iOS)
+                .environment(remoteInstaller)
+                .environment(bcdHandoff)
+                #endif
                 .task { if !Self.screenshotLibrary { await games.syncAllSaves() } }
                 // Saves a game was left with (force quit, crash, background time ran out) go up
                 // to Steam Cloud first thing once signed in.

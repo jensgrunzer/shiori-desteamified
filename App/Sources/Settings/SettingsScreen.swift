@@ -56,6 +56,24 @@ struct SettingsScreen: View {
                 } footer: {
                     Text("Cloud Sync mirrors saves and shiori_playtime.json with Google Drive or WebDAV (Koofr, InfiniCLOUD, Nextcloud) with optional AES-256 encryption, working alongside iCloud.")
                 }
+                #if os(iOS)
+                Section {
+                    NavigationLink {
+                        RemoteWebDAVBrowserView()
+                    } label: {
+                        Label("Remote Servers (WebDAV / npx serve)", systemImage: "server.rack")
+                    }
+                    NavigationLink {
+                        BCDHandoffView()
+                    } label: {
+                        Label("Wine Runner Bridge (Madeira / PlayPort)", systemImage: "shippingbox")
+                    }
+                } header: {
+                    Text("Remote Library & Discs")
+                } footer: {
+                    Text("Browse an HTTPS WebDAV server, unpack .mds/.mdf/.iso/.bin/.cue/.zip/.7z/.rar, and hand Windows installers off to Madeira or PlayPort.")
+                }
+                #endif
                 Section {
                     Picker(selection: $displayScaling) {
                         ForEach(DisplayScaling.allCases) { mode in

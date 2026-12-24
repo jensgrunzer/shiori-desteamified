@@ -1,25 +1,30 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 // If a copy of the MPL was not distributed with this file, You can obtain one at
-// https://mozilla.org/MPL/2.0/.
+// https://mozilla.org/MPL/2.0/
 
 #if os(iOS)
 import SwiftUI
 
-/// The Downloads tab (design A): the download under way large over its art, then the rest
-/// of the queue and patches being installed, with Pause All and Resume All.
+/// The Downloads tab: active and queued Steam downloads, patches, and remote/local
+/// game installs (WebDAV, HTTP LAN, disc images, and archives) with Pause/Resume.
 struct DownloadsScreen: View {
     @Environment(GameLibrary.self) private var games
     @Environment(SteamModel.self) private var steam
     @Environment(PatchInstaller.self) private var patches
+    @Environment(RemoteLibraryStore.self) private var remoteStore
+    @Environment(RemoteInstallManager.self) private var remoteInstaller
+    @Environment(BCDHandoffStore.self) private var bcd
+    @Environment(VNDBAccountStore.self) private var vndb
+    @Environment(LibraryCuration.self) private var curation
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var path: [LibraryRoute] = []
+    @State private var linkAfterImport: LibraryGame?
+    @State private var showRunnerBridge = false
 
     private func game(_ appID: UInt32) -> LibraryGame? { steam.library.first { $0.appID == appID } }
 
-    /// The download running now (or preparing), shown large.
     private var active: LibraryGame? {
         #if DEBUG
-        // `-ShioriPreviewDownloadCard <appid>`: the large card's layout without a download.
         let preview = UInt32(exactly: UserDefaults.standard.integer(forKey: "ShioriPreviewDownloadCard")) ?? 0
         if preview != 0, let game = game(preview) { return game }
         #endif
@@ -30,22 +35,36 @@ struct DownloadsScreen: View {
         }
     }
 
+    private var hasRemoteJob: Bool {
+        remoteInstaller.job != nil
+    }
+
     private var canPauseAll: Bool {
-        games.downloadItems.contains { appID in
+        let steamRunning = games.downloadItems.contains { appID in
             switch games.stage(for: appID) {
             case .downloading, .preparing, .queued: true
             default: false
             }
         }
+        return steamRunning || (remoteInstaller.job?.isRunning == true)
     }
 
-    private var canResumeAll: Bool {
+    private var steamHasResumable: Bool {
         games.downloadItems.contains { appID in
             switch games.stage(for: appID) {
             case .paused, .failed: true
             default: false
             }
         }
+    }
+
+    private var canResumeAll: Bool {
+        steamHasResumable || remoteInstaller.canResume
+    }
+
+    private var resumeDisabled: Bool {
+        let canResumeSteamNow = steamHasResumable && steam.isLoggedOn
+        return !canResumeSteamNow && !remoteInstaller.canResume
     }
 
     var body: some View {
@@ -57,6 +76,17 @@ struct DownloadsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: GamePageMetrics.sectionSpacing) {
                     if let active { ActiveDownloadCard(game: active) }
+                    if let remoteJob = remoteInstaller.job {
+                        GamePageSection(title: "Remote & Local Installs") {
+                            GamePageRow {
+                                RemoteInstallJobRow(
+                                    job: remoteJob,
+                                    onOpenBCD: { showRunnerBridge = true },
+                                    onImportedGame: { linkAfterImport = $0 }
+                                )
+                            }
+                        }
+                    }
                     if !upNext.isEmpty {
                         GamePageSection(title: active == nil ? "Queue" : "Up Next") {
                             ForEach(upNext) { DownloadQueueRow(game: $0) }
@@ -67,8 +97,8 @@ struct DownloadsScreen: View {
                             ForEach(patchJobs, id: \.game.appID) { PatchJobRow(game: $0.game, job: $0.job) }
                         }
                     }
-                    if !games.downloadItems.isEmpty {
-                        Label("If iOS stops a download in the background, it resumes when you return.",
+                    if !games.downloadItems.isEmpty || (remoteInstaller.job?.isRunning == true) {
+                        Label("If iOS stops a download in the background, resume it when you return.",
                               systemImage: "info.circle")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -80,7 +110,7 @@ struct DownloadsScreen: View {
                 .frame(maxWidth: .infinity)
             }
             .overlay {
-                if games.downloadItems.isEmpty && patches.jobs.isEmpty {
+                if games.downloadItems.isEmpty && patches.jobs.isEmpty && !hasRemoteJob {
                     ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle")
                 }
             }
@@ -90,10 +120,9 @@ struct DownloadsScreen: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ConnectionStatus() }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    // Both when some stopped (paused, or failed: a timeout) while others still run.
                     if canResumeAll {
                         Button("Resume All", systemImage: "arrow.clockwise.circle", action: resumeAll)
-                            .disabled(!steam.isLoggedOn)
+                            .disabled(resumeDisabled)
                     }
                     if canPauseAll {
                         Button("Pause All", systemImage: "pause.circle", action: pauseAll)
@@ -101,21 +130,40 @@ struct DownloadsScreen: View {
                     SettingsButton()
                 }
             }
+            .sheet(isPresented: $showRunnerBridge) {
+                NavigationStack {
+                    BCDHandoffView(onImportedGame: { game in
+                        showRunnerBridge = false
+                        linkAfterImport = game
+                    })
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { showRunnerBridge = false }
+                        }
+                    }
+                }
+            }
+            .sheet(item: $linkAfterImport) { game in
+                VNDBSearchSheet(game: game)
+                    .environment(vndb)
+                    .environment(games)
+            }
         }
     }
 
-    /// "3 in the queue", and patches.
     private var subtitle: String {
         var parts: [String] = []
-        let count = games.downloadItems.count
+        let count = games.downloadItems.count + (remoteInstaller.needsBadge ? 1 : 0)
         if count > 0 { parts.append("\(count) in the queue") }
         let patchCount = patches.jobs.count
         if patchCount > 0 { parts.append("\(patchCount) patch\(patchCount == 1 ? "" : "es")") }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " \u{00B7} ")
     }
 
     private func pauseAll() {
-        // The queued ones first, so pausing the running one doesn't start the next.
+        if remoteInstaller.job?.isRunning == true {
+            remoteInstaller.cancel()
+        }
         for appID in games.downloadItems.reversed() {
             switch games.stage(for: appID) {
             case .downloading, .preparing, .queued: games.pause(appID: appID)
@@ -125,6 +173,16 @@ struct DownloadsScreen: View {
     }
 
     private func resumeAll() {
+        if remoteInstaller.canResume {
+            remoteInstaller.resume(
+                store: remoteStore,
+                vndb: vndb,
+                games: games,
+                curation: curation,
+                bcd: bcd
+            )
+        }
+        guard steam.isLoggedOn else { return }
         for appID in games.downloadItems {
             switch games.stage(for: appID) {
             case .paused, .failed:
