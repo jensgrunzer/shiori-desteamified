@@ -95,6 +95,9 @@ targets:
         # SDL (in the Ren'Py runtimes) links CoreBluetooth for controllers, so App Store Connect
         # asks for a purpose string (ITMS-90683) even though Shiori never asks for Bluetooth.
         NSBluetoothAlwaysUsageDescription: Shiori uses Bluetooth to connect game controllers.
+        NSLocalNetworkUsageDescription: Shiori connects to HTTP servers on your local network to import games and save data.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     # iCloud Documents container that mirrors each game's saves/ (SaveSync).
     entitlements:
       path: App/Shiori.entitlements
