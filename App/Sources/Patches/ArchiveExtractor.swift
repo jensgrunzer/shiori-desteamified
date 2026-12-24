@@ -81,19 +81,42 @@ enum ArchiveExtractor {
             }
             guard type == AE_IFREG || type == 0 else { _ = lib.skip(reader); continue } // links, devices
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard fm.createFile(atPath: target.path, contents: nil),
-                  let handle = try? FileHandle(forWritingTo: target) else {
+            let outFD = target.withUnsafeFileSystemRepresentation { fsPath -> Int32 in
+                guard let fsPath else { return -1 }
+                return Darwin.open(fsPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+            }
+            guard outFD >= 0 else {
                 throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: target.path])
             }
-            defer { try? handle.close() }
+            defer { Darwin.close(outFD) }
+            var lastReport: CFAbsoluteTime = 0
             while true {
                 let count = buffer.withUnsafeMutableBytes { lib.readData(reader, $0.baseAddress, $0.count) }
                 if count == 0 { break }
                 guard count > 0 else { throw Failure.unreadable(lib.error(reader)) }
-                try handle.write(contentsOf: buffer[0..<count])
+                try buffer.withUnsafeBytes { raw in
+                    var sent = 0
+                    let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                    while sent < count {
+                        let n = Darwin.write(outFD, base.advanced(by: sent), count - sent)
+                        if n > 0 {
+                            sent += n
+                        } else if n < 0 && errno != EINTR {
+                            if errno == ENOSPC {
+                                throw Failure.unreadable("Not enough storage space on device.")
+                            }
+                            throw Failure.unreadable(String(cString: strerror(errno)))
+                        }
+                    }
+                }
                 written += Int64(count)
-                progress?(written, total, path)
+                let now = CFAbsoluteTimeGetCurrent()
+                if now - lastReport >= 0.15 {
+                    lastReport = now
+                    progress?(written, total, path)
+                }
             }
+            progress?(written, total, path)
             paths.append(components.joined(separator: "/"))
         }
         return paths
