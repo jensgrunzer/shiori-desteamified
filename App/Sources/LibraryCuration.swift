@@ -72,6 +72,14 @@ final class LibraryCuration {
         if isVisualNovel(game) { remove(game) } else { add(game) }
     }
 
+    /// Removes a deleted local game ID from both lists without marking it hidden.
+    func forget(_ appID: UInt32) {
+        reload()
+        let changedAdded = added.remove(appID) != nil
+        let changedHidden = hidden.remove(appID) != nil
+        if changedAdded || changedHidden { save() }
+    }
+
     private func save() {
         SyncedKeychain.setValue(Saved(added: added.sorted(), hidden: hidden.sorted()), account: Self.account)
     }

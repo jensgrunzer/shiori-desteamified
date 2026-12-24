@@ -42,16 +42,31 @@ struct LibraryGameMenuItems: View {
         if PlayHistory.shared.isContinuing(appID) {
             Button("Remove from Continue Playing", systemImage: "minus.circle", action: removeFromContinuePlaying)
         }
-        Button(isVisualNovel ? "Remove from Visual Novels" : "Add to Visual Novels",
-               systemImage: isVisualNovel ? "eye.slash" : "plus.circle", action: toggleVisualNovel)
+        if !LocalGameID.isLocal(appID) {
+            Button(isVisualNovel ? "Remove from Visual Novels" : "Add to Visual Novels",
+                   systemImage: isVisualNovel ? "eye.slash" : "plus.circle", action: toggleVisualNovel)
+        }
         if let shell {
             Divider()
-            Button("Add to Collection…", systemImage: "square.stack") { shell.addToCollection([appID]) }
-            Button("New Collection…", systemImage: "plus.square.on.square") { shell.newCollection([appID]) }
+            Button("Add to Collection\u{2026}", systemImage: "square.stack") { shell.addToCollection([appID]) }
+            Button("New Collection\u{2026}", systemImage: "plus.square.on.square") { shell.newCollection([appID]) }
             if let place = placement {
                 Button("Remove from \(place.name)", systemImage: "minus.square") {
                     withAnimation { collections.remove([appID], from: place.id) }
                 }
+            }
+            if LocalGameID.isLocal(appID) {
+                Divider()
+                Button("Delete Game\u{2026}", systemImage: "trash", role: .destructive) {
+                    shell.confirmDelete(game)
+                }
+                .disabled(games.runningGameAppID == appID)
+            } else if games.stage(for: appID) == .installed {
+                Divider()
+                Button("Delete Download\u{2026}", systemImage: "trash", role: .destructive) {
+                    shell.confirmDelete(game)
+                }
+                .disabled(games.runningGameAppID == appID)
             }
         }
     }

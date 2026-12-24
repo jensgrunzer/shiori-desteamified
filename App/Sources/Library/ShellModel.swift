@@ -14,6 +14,8 @@ final class ShellModel {
     var showingAddGame = false
     /// A collection sheet: Add to Collection, New Collection, or a collection's editor.
     var collectionSheet: CollectionSheet?
+    /// A game awaiting confirmation to delete (local game + files, or Steam download only).
+    var pendingDelete: LibraryGame?
     /// The iPad's sidebar is showing sections (regular width): Settings is one of them there
     /// rather than a sheet.
     var usesSidebar = false
@@ -29,4 +31,5 @@ final class ShellModel {
     func addToCollection(_ games: [UInt32]) { collectionSheet = .addTo(games) }
     func newCollection(_ games: [UInt32]) { collectionSheet = .new(games) }
     func editCollection(_ id: String) { collectionSheet = .edit(id) }
+    func confirmDelete(_ game: LibraryGame) { pendingDelete = game }
 }

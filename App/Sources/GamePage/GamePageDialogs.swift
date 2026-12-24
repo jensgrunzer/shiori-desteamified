@@ -12,9 +12,13 @@ struct GamePageDialogs: ViewModifier {
     let model: GamePageModel
     @Environment(GameLibrary.self) private var games
     @Environment(VNDBAccountStore.self) private var vndb
+    @Environment(LibraryCuration.self) private var curation
+    @Environment(LibraryCollections.self) private var collections
     @Environment(PatchInstaller.self) private var patchInstaller
+    @Environment(\.dismiss) private var dismiss
 
     private var folder: URL { games.folder(appID: game.appID, name: game.name) }
+    private var isLocal: Bool { LocalGameID.isLocal(game.appID) }
 
     func body(content: Content) -> some View {
         @Bindable var model = model
@@ -31,10 +35,16 @@ struct GamePageDialogs: ViewModifier {
             } message: {
                 Text("Saves and patches stay.")
             }
-            .confirmationDialog("Delete \(game.name)?", isPresented: $model.confirmingDelete, titleVisibility: .visible) {
-                Button("Delete Game Files and Saves", role: .destructive, action: delete)
+            .confirmationDialog(
+                isLocal ? "Delete \(game.name)?" : "Delete download for \(game.name)?",
+                isPresented: $model.confirmingDelete,
+                titleVisibility: .visible
+            ) {
+                Button(isLocal ? "Delete Game & Files" : "Delete Local Files", role: .destructive, action: delete)
             } message: {
-                Text("Its patches and saves are deleted too.")
+                Text(isLocal
+                     ? "Removes this game from your local library and deletes its game files, patches, and saves from this device."
+                     : "Deletes downloaded files, patches, and local saves from this device. Your Steam library and account are not changed.")
             }
     }
 
@@ -46,8 +56,21 @@ struct GamePageDialogs: ViewModifier {
     }
 
     private func delete() {
-        games.delete(appID: game.appID, name: game.name)
-        if LocalGameID.isLocal(game.appID) { vndb.removeLocalGame(appID: game.appID) }
+        let appID = game.appID
+        let targetFolder = folder
+        games.delete(appID: appID, name: game.name)
+        if LocalGameID.isLocal(appID) {
+            if games.runningGameAppID != appID, FileManager.default.fileExists(atPath: targetFolder.path) {
+                try? FileManager.default.removeItem(at: targetFolder)
+            }
+            vndb.removeLocalGame(appID: appID)
+            curation.forget(appID)
+            PlayHistory.shared.forget(appID)
+            if let col = collections.collection(of: appID) {
+                collections.remove([appID], from: col.id)
+            }
+            dismiss()
+        }
     }
 }
 #endif

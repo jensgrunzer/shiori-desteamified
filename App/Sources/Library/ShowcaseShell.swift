@@ -20,6 +20,9 @@ struct ShowcaseShell: View {
     @Environment(EngineScanStore.self) private var engineScans
     @Environment(CompatibilityStore.self) private var compatibility
     @Environment(VNDBAccountStore.self) private var vndb
+    @Environment(RemoteLibraryStore.self) private var remoteLibrary
+    @Environment(RemoteInstallManager.self) private var remoteInstaller
+    @Environment(BCDHandoffStore.self) private var bcdHandoff
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @SceneStorage("shellTab") private var savedTab: ShellTab = .home
@@ -90,7 +93,7 @@ struct ShowcaseShell: View {
             Tab("Downloads", systemImage: "arrow.down.circle.fill", value: ShellTab.downloads) {
                 DownloadsScreen()
             }
-            .badge(games.downloadItems.count + patchInstaller.jobs.count)
+            .badge(games.downloadItems.count + patchInstaller.jobs.count + (remoteInstaller.needsBadge ? 1 : 0))
             .customizationID("downloads")
             // The sidebar's own sections: in the tab bar they'd push Search into More.
             if usesSidebar {
@@ -160,6 +163,9 @@ struct ShowcaseShell: View {
                 .environment(games)
                 .environment(vndb)
                 .environment(curation)
+                .environment(remoteLibrary)
+                .environment(remoteInstaller)
+                .environment(bcdHandoff)
         }
         .sheet(item: $shell.collectionSheet) { sheet in
             // Sheets don't reliably carry the shell's environment; Add to Collection reads
@@ -181,6 +187,24 @@ struct ShowcaseShell: View {
         .task(id: games.installedRecords.keys.sorted()) { refreshSaves() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { refreshSaves() }
+        }
+        .confirmationDialog(
+            shell.pendingDelete.map { LocalGameID.isLocal($0.appID) ? "Delete \($0.name)?" : "Delete download for \($0.name)?" } ?? "",
+            isPresented: Binding(get: { shell.pendingDelete != nil }, set: { if !$0 { shell.pendingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let target = shell.pendingDelete {
+                let isLocal = LocalGameID.isLocal(target.appID)
+                Button(isLocal ? "Delete Game & Files" : "Delete Local Files", role: .destructive) {
+                    deleteGame(target)
+                }
+            }
+        } message: {
+            if let target = shell.pendingDelete {
+                Text(LocalGameID.isLocal(target.appID)
+                     ? "Removes this game from your local library and deletes its game files, patches, and saves from this device."
+                     : "Deletes downloaded files, patches, and local saves from this device. Your Steam library and account are not changed.")
+            }
         }
         .onAppear(perform: restoreTab)
         .onChange(of: shell.tab) { _, tab in savedTab = tab }
@@ -207,6 +231,24 @@ struct ShowcaseShell: View {
             shell.select(.home)
             shell.showingSettings = true
         default: break
+        }
+    }
+
+    private func deleteGame(_ game: LibraryGame) {
+        shell.pendingDelete = nil
+        let appID = game.appID
+        let folder = games.folder(appID: appID, name: game.name)
+        games.delete(appID: appID, name: game.name)
+        if LocalGameID.isLocal(appID) {
+            if games.runningGameAppID != appID, FileManager.default.fileExists(atPath: folder.path) {
+                try? FileManager.default.removeItem(at: folder)
+            }
+            vndb.removeLocalGame(appID: appID)
+            curation.forget(appID)
+            PlayHistory.shared.forget(appID)
+            if let col = collections.collection(of: appID) {
+                collections.remove([appID], from: col.id)
+            }
         }
     }
 

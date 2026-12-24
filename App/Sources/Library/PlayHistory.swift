@@ -67,6 +67,20 @@ final class PlayHistory {
         SyncedKeychain.setValue(removed.map { Entry(appID: $0.key, date: $0.value) }, account: Self.removedAccount)
     }
 
+    /// Clears play history and cached save counts for a deleted local game.
+    func forget(_ appID: UInt32) {
+        reload()
+        if launches.removeValue(forKey: appID) != nil {
+            SyncedKeychain.setValue(launches.map { Entry(appID: $0.key, date: $0.value) }, account: Self.account)
+        }
+        if removed.removeValue(forKey: appID) != nil {
+            SyncedKeychain.setValue(removed.map { Entry(appID: $0.key, date: $0.value) }, account: Self.removedAccount)
+        }
+        if saves.removeValue(forKey: appID) != nil {
+            Self.storeSaveInventories(saves)
+        }
+    }
+
     /// Whether the game belongs on Continue Playing: played or saved, and not removed since.
     func isContinuing(_ appID: UInt32) -> Bool {
         guard let activity = lastActivity(appID) else { return false }
