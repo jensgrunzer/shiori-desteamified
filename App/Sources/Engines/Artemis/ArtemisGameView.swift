@@ -518,6 +518,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
 
     private var lastStageSize: CGSize = .zero
     private var lastViewSize: CGSize = .zero
+    private var lastDisplayScaling: DisplayScaling = DisplayScaling.current
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -586,7 +587,9 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     @objc private func frame() {
         guard let player else { return }
         let currentStage = CGSize(width: player.stage.width, height: player.stage.height)
-        if currentStage != lastStageSize || view.bounds.size != lastViewSize {
+        let currentScaling = DisplayScaling.current
+        if currentStage != lastStageSize || view.bounds.size != lastViewSize || currentScaling != lastDisplayScaling {
+            lastDisplayScaling = currentScaling
             updateStageLayout()
         }
         defer {
@@ -661,13 +664,27 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         #endif
         let menuBGMode = DisplayScaling.menuBackgroundMode
         let visible = stageLayer.convert(view.bounds, from: view.layer)
+        let mwOffset = DisplayScaling.resolvedMessageWindowOffset(
+            stageSize: CGSize(width: player.stage.width, height: player.stage.height),
+            visibleRect: visible
+        )
+        let textScale = DisplayScaling.resolvedMessageTextScale(
+            stageSize: CGSize(width: player.stage.width, height: player.stage.height),
+            visibleRect: visible
+        )
+        let textKey = Int((textScale * 1000).rounded())
+        let mwExtend = DisplayScaling.messageWindowExtendToBottom
+        let mwKey = Int((mwOffset * 1000).rounded())
         let treeCount = player.stage.root.children.reduce(player.stage.root.children.count) { $0 + $1.children.count }
-        let key = "\(player.stage.presentationCount)|\(treeCount)|\(suppressMenu)|\(menuBGMode.rawValue)|\(Int(visible.minX.rounded()))x\(Int(visible.minY.rounded()))x\(Int(visible.width.rounded()))x\(Int(visible.height.rounded()))"
+        let key = "\(player.stage.presentationCount)|\(treeCount)|\(suppressMenu)|\(menuBGMode.rawValue)|\(mwKey)|\(mwExtend)|\(textKey)|\(Int(visible.minX.rounded()))x\(Int(visible.minY.rounded()))x\(Int(visible.width.rounded()))x\(Int(visible.height.rounded()))"
         guard key != lastFitUIKey else { return }
         lastFitUIKey = key
+        player.updateTextScale(textScale)
         player.updateFitUITransforms(enabled: true, visibleRect: visible,
                                      suppressMenuLayer: suppressMenu,
-                                     menuBackgroundMode: menuBGMode.intValue)
+                                     menuBackgroundMode: menuBGMode.intValue,
+                                     messageWindowOffset: mwOffset,
+                                     extendMessageWindowToBottom: mwExtend)
     }
 
     // MARK: Drawing

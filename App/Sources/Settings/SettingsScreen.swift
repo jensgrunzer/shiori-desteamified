@@ -18,6 +18,11 @@ struct SettingsScreen: View {
     @State private var metalFX = ShioriKrkrGameViewController.upscalingEnabled
     @State private var displayScaling = DisplayScaling.current
     @State private var menuBGMode = DisplayScaling.menuBackgroundMode
+    @State private var mwPreset = DisplayScaling.messageWindowPreset
+    @State private var mwCustomOffset = DisplayScaling.messageWindowCustomOffset
+    @State private var mwExtendToBottom = DisplayScaling.messageWindowExtendToBottom
+    @State private var mwTextSizePreset = DisplayScaling.messageTextSizePreset
+    @State private var mwTextSizeCustom = DisplayScaling.messageTextSizeCustom
     @State private var artemisUpscaler = ArtemisUpscaler.current
     @State private var artemisSharpness = Double(ArtemisUpscaler.currentSharpness)
     @State private var autoContinue = DisplayScaling.autoContinueLatestSave
@@ -75,6 +80,51 @@ struct SettingsScreen: View {
                 }
                 #endif
                 Section {
+                    let activePreset = DisplayScaling.matchingLayoutPreset(
+                        scaling: displayScaling,
+                        menuMode: menuBGMode,
+                        windowPreset: mwPreset,
+                        extendToBottom: mwExtendToBottom,
+                        textSizePreset: mwTextSizePreset
+                    )
+                    ForEach(DisplayScaling.LayoutPreset.allCases) { preset in
+                        Button {
+                            DisplayScaling.applyLayoutPreset(preset)
+                            displayScaling = preset.displayMode
+                            menuBGMode = preset.menuMode
+                            mwPreset = preset.windowPreset
+                            mwExtendToBottom = preset.extendToBottom
+                            mwTextSizePreset = preset.textSizePreset
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(preset.title).foregroundStyle(.primary)
+                                    Text(preset.summary).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if activePreset == preset {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(.tint)
+                                        .fontWeight(.semibold)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Display Presets")
+                } footer: {
+                    let activePreset = DisplayScaling.matchingLayoutPreset(
+                        scaling: displayScaling,
+                        menuMode: menuBGMode,
+                        windowPreset: mwPreset,
+                        extendToBottom: mwExtendToBottom,
+                        textSizePreset: mwTextSizePreset
+                    )
+                    Text(activePreset == nil
+                         ? "Active: Custom. Tap a preset above to reset layout and text size in one step (upscaler and auto-continue stay as set)."
+                         : "Applies scaling, menu reflow, textbox height, elongation, and text size together. Upscaler and auto-continue stay as set.")
+                }
+                Section {
                     Picker(selection: $displayScaling) {
                         ForEach(DisplayScaling.allCases) { mode in
                             Text(mode.title).tag(mode)
@@ -96,6 +146,37 @@ struct SettingsScreen: View {
                                  : "Experimental: stretches menu backgrounds vertically (~24% on iPad) while keeping buttons, thumbnails, and text undistorted at their row positions. Closely stacked widgets may shift slightly.")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
+                        }
+                        NavigationLink {
+                            MessageWindowPositionView(
+                                preset: $mwPreset,
+                                customOffset: $mwCustomOffset,
+                                extendToBottom: $mwExtendToBottom,
+                                textSizePreset: $mwTextSizePreset,
+                                textSizeCustom: $mwTextSizeCustom
+                            )
+                        } label: {
+                            HStack {
+                                Label("Text Window & Size", systemImage: "rectangle.bottomthird.inset.filled")
+                                Spacer()
+                                let posText = mwPreset == .custom
+                                    ? String(format: "%+.1f%%", mwCustomOffset * 100)
+                                    : mwPreset.title
+                                let fillText = (mwExtendToBottom && mwPreset != .bottom) ? " + Fill" : ""
+                                let sizeText: String = {
+                                    switch mwTextSizePreset {
+                                    case .gameDefault: ""
+                                    case .matchOriginal: " \u{00B7} Orig"
+                                    case .large: " \u{00B7} 115%"
+                                    case .extraLarge: " \u{00B7} 130%"
+                                    case .custom: String(format: " \u{00B7} %.0f%%", mwTextSizeCustom * 100)
+                                    }
+                                }()
+                                Text(posText + fillText + sizeText)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
                         }
                     }
                     Picker(selection: $artemisUpscaler) {
