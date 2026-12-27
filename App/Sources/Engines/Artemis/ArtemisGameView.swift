@@ -25,6 +25,8 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private let onExit: () -> Void
     /// Lifts the launch cover; called once, after the first frame the display link draws.
     private var onFirstFrame: (() -> Void)?
+    private var bootWallTime: CFAbsoluteTime = 0
+    private var firstFrameCommitted = false
     private var player: ArtemisPlayer?
     /// The letterboxed stage, in stage pixels (taps convert through it); the Metal layer fills it.
     private let stageLayer = CALayer()
@@ -215,10 +217,19 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             }
             stageLayer.bounds = CGRect(x: 0, y: 0, width: player.stage.width, height: player.stage.height)
             metalLayer.frame = stageLayer.bounds
+            audio.onBootAudio = { [weak player] line in player?.log(line) }
+            audio.isVoiceDeferred = true
+            let tStart = CFAbsoluteTimeGetCurrent()
+            bootWallTime = tStart
             player.pendingAutoLoadFile = autoLoadSave
             try player.start()
+            let startMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000
+            player.log(String(format: "[ArtemisPerf] player.start() took %.0f ms", startMs))
             if player.pendingAutoLoadFile != nil {
+                let tLoad = CFAbsoluteTimeGetCurrent()
                 player.tryAutoLoadPendingSave(now: 0)
+                let loadMs = (CFAbsoluteTimeGetCurrent() - tLoad) * 1000
+                player.log(String(format: "[ArtemisPerf] initial tryAutoLoad took %.0f ms (pending=%@)", loadMs, player.pendingAutoLoadFile ?? "nil"))
             }
         } catch {
             NSLog("Artemis: couldn't start: %@", String(describing: error))
@@ -592,12 +603,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             lastDisplayScaling = currentScaling
             updateStageLayout()
         }
-        defer {
-            if player.pendingAutoLoadFile == nil, let lift = onFirstFrame {
-                onFirstFrame = nil
-                lift()
-            }
-        }
+        // onFirstFrame lifted in draw() after the first real Metal frame commits.
         let elapsed = (CACurrentMediaTime() - startTime) * 1000
         player.update(time: elapsed)
         if player.pendingAutoLoadFile != nil {
@@ -658,7 +664,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             return
         }
         #if os(iOS)
-        let suppressMenu = (smoothBacklogView != nil)
+        let suppressMenu = (smoothBacklogView != nil) || waitingForJumpDialog
         #else
         let suppressMenu = false
         #endif
@@ -673,10 +679,13 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             visibleRect: visible
         )
         let textKey = Int((textScale * 1000).rounded())
+        let spriteMode = DisplayScaling.spriteScaleMode
+        let spriteCustom = DisplayScaling.spriteCustomScale
+        let spriteKey = "\(spriteMode.rawValue)|\(Int((spriteCustom * 1000).rounded()))"
         let mwExtend = DisplayScaling.messageWindowExtendToBottom
         let mwKey = Int((mwOffset * 1000).rounded())
         let treeCount = player.stage.root.children.reduce(player.stage.root.children.count) { $0 + $1.children.count }
-        let key = "\(player.stage.presentationCount)|\(treeCount)|\(suppressMenu)|\(menuBGMode.rawValue)|\(mwKey)|\(mwExtend)|\(textKey)|\(Int(visible.minX.rounded()))x\(Int(visible.minY.rounded()))x\(Int(visible.width.rounded()))x\(Int(visible.height.rounded()))"
+        let key = "\(player.stage.presentationCount)|\(treeCount)|\(suppressMenu)|\(menuBGMode.rawValue)|\(mwKey)|\(mwExtend)|\(textKey)|\(spriteKey)|\(Int(visible.minX.rounded()))x\(Int(visible.minY.rounded()))x\(Int(visible.width.rounded()))x\(Int(visible.height.rounded()))"
         guard key != lastFitUIKey else { return }
         lastFitUIKey = key
         player.updateTextScale(textScale)
@@ -684,7 +693,9 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
                                      suppressMenuLayer: suppressMenu,
                                      menuBackgroundMode: menuBGMode.intValue,
                                      messageWindowOffset: mwOffset,
-                                     extendMessageWindowToBottom: mwExtend)
+                                     extendMessageWindowToBottom: mwExtend,
+                                     spriteScaleMode: spriteMode.intValue,
+                                     spriteCustomScale: spriteCustom)
     }
 
     // MARK: Drawing
@@ -748,6 +759,24 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         if player.messageTextVisible {
             renderer.renderTexts(texts, stageSize: CGSize(width: player.stage.width, height: player.stage.height),
                                  stage: player.stage, into: drawable.texture, commandBuffer: buffer)
+        }
+        let shouldLift = !firstFrameCommitted && onFirstFrame != nil
+            && player.pendingAutoLoadFile == nil
+            && view.bounds.width > 0 && view.bounds.height > 0
+        if shouldLift {
+            firstFrameCommitted = true
+            buffer.addCompletedHandler { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let lift = self.onFirstFrame else { return }
+                    self.onFirstFrame = nil
+                    let wallMs = self.bootWallTime > 0 ? (CFAbsoluteTimeGetCurrent() - self.bootWallTime) * 1000 : 0
+                    self.player?.log(String(format: "[ArtemisPerf] first Metal frame presented in %.0f ms", wallMs))
+                    lift()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                        self?.audio.releaseDeferredVoices()
+                    }
+                }
+            }
         }
         buffer.present(drawable)
         buffer.commit()
@@ -868,6 +897,8 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var smoothBacklogView: ArtemisBacklogOverlayView?
     private var backlogCloseRecognizers: [UIGestureRecognizer] = []
     private var dismissedBacklogForDialog = false
+    private var waitingForJumpDialog = false
+    private var jumpRequestedAt: CFAbsoluteTime = 0
     private var lastBacklogDiag = ""
 
     private func backlogLayout(for player: ArtemisPlayer) -> (frame: CGRect, scale: CGFloat) {
@@ -887,19 +918,41 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             lastBacklogDiag = ""
         }
         if player.isNativeBacklogOpen {
+            if waitingForJumpDialog {
+                let elapsedJump = CFAbsoluteTimeGetCurrent() - jumpRequestedAt
+                let inDialog = player.interpreter.evalLuaString("return (btn and btn.name == 'dlg') and '1' or '0'") == "1"
+                if !inDialog && elapsedJump > 0.25 {
+                    // User cancelled the jump dialog; reopen our smooth backlog instead of old chrome.
+                    waitingForJumpDialog = false
+                    dismissedBacklogForDialog = false
+                }
+            }
             if smoothBacklogView == nil, !dismissedBacklogForDialog, backlogView == nil, presentedViewController == nil,
                let snapshot = player.nativeBacklogSnapshot() {
+                let stageCG = CGSize(width: max(1, player.stage.width), height: max(1, player.stage.height))
+                let visRect = (DisplayScaling.current == .fillFitUI && view.bounds.width > 0 && view.bounds.height > 0)
+                    ? stageLayer.convert(view.bounds, from: view.layer)
+                    : CGRect(origin: .zero, size: stageCG)
+                let userTextScale = DisplayScaling.resolvedMessageTextScale(stageSize: stageCG, visibleRect: visRect)
+                let blogBase = max(1.0, snapshot.textFont.size)
+                let tbBase = player.dialogueFontSize ?? blogBase
+                let matchedScale = max(0.75, min(2.20, (tbBase / blogBase) * userTextScale))
+                player.log(String(format: "[BacklogFont] tb=%.1f blog=%.1f userScale=%.2f effScale=%.2f", tbBase, blogBase, userTextScale, matchedScale))
                 let overlay = ArtemisBacklogOverlayView(
                     snapshot: snapshot,
                     player: player,
+                    textScale: matchedScale,
                     onClose: { [weak self] in self?.dismissSmoothBacklogAndCloseGame() },
                     onJump: { [weak self] index in
                         guard let self else { return }
+                        // Keep 500.z (original discrete backlog) hidden behind the jump confirmation dialog.
+                        self.waitingForJumpDialog = true
+                        self.jumpRequestedAt = CFAbsoluteTimeGetCurrent()
                         self.dismissedBacklogForDialog = true
-                        self.player?.setNativeBacklogChromeHidden(false, rootID: snapshot.rootID)
-                        self.needsStage = true
                         self.removeSmoothBacklog(animated: false)
                         self.player?.jumpToBacklogEntry(index: index)
+                        self.player?.stage.present(transition: nil)
+                        self.needsStage = true
                     }
                 )
                 player.setNativeBacklogChromeHidden(true, rootID: snapshot.rootID)

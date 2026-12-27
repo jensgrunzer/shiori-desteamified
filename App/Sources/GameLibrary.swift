@@ -672,15 +672,32 @@ final class GameLibrary {
 
     /// What Play is doing before the game appears.
     enum LaunchPhase: Equatable {
-        case steamCloud, iCloud, starting
+        case steamCloud
+        case cloud(String)
+        case starting
 
         var label: String {
             switch self {
             case .steamCloud: "Getting Steam Cloud saves…"
-            case .iCloud: "Getting iCloud saves…"
+            case let .cloud(name): "Getting \(name) saves…"
             case .starting: "Starting…"
             }
         }
+    }
+
+    private func cloudSyncLaunchPhase(for appID: UInt32) -> LaunchPhase {
+        let usesICloud = isCloudSaveEnabled(appID) && FileManager.default.ubiquityIdentityToken != nil
+        let usesCloud = CloudSyncConfig.isEnabled && CloudSyncConfig.isConfigured && CloudSyncConfig.isGameEnabled(appID)
+        if usesICloud && usesCloud {
+            return .cloud("iCloud & \(CloudSyncConfig.provider.shortName)")
+        }
+        if usesCloud {
+            return .cloud(CloudSyncConfig.provider.shortName)
+        }
+        if usesICloud {
+            return .cloud("iCloud")
+        }
+        return .starting
     }
 
     /// The library entry for a game (with picked artwork), for the launch cover. Set by the app.
@@ -1194,15 +1211,16 @@ final class GameLibrary {
             // ArtemisKit's saves aren't the PC's format, so no Steam Cloud; iCloud mirrors them.
             // KiriKiri's and Siglus's are the PC's own: Steam Cloud too, for games whose cloud
             // rules name savedata/ (games that write the cloud through Steam's API aren't mapped).
-            launching = (appID, .iCloud)
+            let cloudPhase = cloudSyncLaunchPhase(for: appID)
+            launching = (appID, cloudPhase)
             let entry = libraryEntry(appID)
             let coverFolder = Self.runtimeCache(appID: appID).appendingPathComponent("cover", isDirectory: true)
             Task {
                 // The cover's art downloads while saves sync (usually from URLCache).
                 async let cover = Self.fetchCover(hero: entry?.hero ?? entry?.header, logo: entry?.logo, into: coverFolder)
                 // Saves left behind here go up before anything is pulled over them.
-                await launchStep(.iCloud, appID: appID, seconds: 15) { await self.catchUp(appID: appID) }
-                await launchStep(.iCloud, appID: appID, seconds: 20) { await self.syncSaves(appID: appID, direction: .pull) }
+                await launchStep(cloudPhase, appID: appID, seconds: 15) { await self.catchUp(appID: appID) }
+                await launchStep(cloudPhase, appID: appID, seconds: 20) { await self.syncSaves(appID: appID, direction: .pull) }
                 if !["artemis", "luca", "catsystem2"].contains(engine.engine), steamCloudMapped[appID] == true {
                     await launchStep(.steamCloud, appID: appID, seconds: 20) {
                         await self.pullSteamCloud(appID: appID)
@@ -1260,13 +1278,14 @@ final class GameLibrary {
             // The launch cover's art downloads while saves sync (usually from URLCache).
             async let cover = Self.fetchCover(hero: entry?.hero ?? entry?.header, logo: entry?.logo, into: coverFolder)
             // Saves left behind here go up first, so the pulls never overwrite them.
-            await launchStep(.iCloud, appID: appID, seconds: 15) { await self.catchUp(appID: appID) }
-            // Bring down saves made elsewhere first: Steam Cloud (the PC), then iCloud.
+            let renpyCloudPhase = cloudSyncLaunchPhase(for: appID)
+            await launchStep(renpyCloudPhase, appID: appID, seconds: 15) { await self.catchUp(appID: appID) }
+            // Bring down saves made elsewhere first: Steam Cloud (the PC), then cloud/iCloud.
             await launchStep(.steamCloud, appID: appID, seconds: 20) {
                 await self.pullSteamCloud(appID: appID)
                 if await self.canUploadSteamCloud(appID) { await self.sendSteamCloudLaunchIntent(appID: appID) }
             }
-            await launchStep(.iCloud, appID: appID, seconds: 20) { await self.syncSaves(appID: appID, direction: .pull) }
+            await launchStep(renpyCloudPhase, appID: appID, seconds: 20) { await self.syncSaves(appID: appID, direction: .pull) }
             launching = (appID, .starting)
             PlayHistory.shared.recordLaunch(appID) // Home's "last played" (synced), as the game takes over.
             let (heroFile, logoFile) = await cover

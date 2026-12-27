@@ -28,8 +28,45 @@ final class ArtemisAudio {
 
     private var music: Channel?
     private var effects: [String: Channel] = [:]
+    /// When true, voice lines are held until `releaseDeferredVoices()` runs after the
+    /// first rendered frame lifts the launch cover. BGM keeps playing immediately.
+    var isVoiceDeferred = false
+    private var deferredVoices: [String: (tag: ArtemisTag, data: Data)] = [:]
+    var onBootAudio: ((String) -> Void)?
+    private var bootAudioLogs = 0
     /// Master volume (0...1) for the music (nil) or an effect id, read every frame.
     var masterVolume: @MainActor (String?) -> Float = { _ in 1 }
+
+    func releaseDeferredVoices() {
+        guard isVoiceDeferred else { return }
+        isVoiceDeferred = false
+        let pending = deferredVoices
+        deferredVoices = [:]
+        for (id, entry) in pending {
+            stop(effects[id], fadeMs: 0)
+            let gain = entry.tag["gain"].map { _ in entry.tag.number("gain", default: 1000) }
+            let pan = entry.tag["pan"].map { _ in entry.tag.number("pan") }
+            effects[id] = play(
+                entry.tag["file"],
+                loop: entry.tag["loop"] == "1",
+                fadeIn: entry.tag.number("time"),
+                gain: gain ?? 1000,
+                pan: pan ?? 0,
+                data: { _ in entry.data }
+            )
+        }
+    }
+
+    private func isVoiceTag(_ tag: ArtemisTag, id: String) -> Bool {
+        if tag.name == "voice" { return true }
+        let lid = id.lowercased()
+        if lid == "vo" || lid.hasPrefix("vo") || lid.contains("voice") || lid.hasPrefix("cv") { return true }
+        if lid.count >= 2, lid.hasPrefix("v"), lid.dropFirst().allSatisfy(\.isNumber) { return true }
+        let file = (tag["file"] ?? "").replacingOccurrences(of: "\\", with: "/").lowercased()
+        if file.contains("/vo/") || file.contains("/voice/") || file.contains(":vo/") || file.contains(":voice/") { return true }
+        let leaf = (file as NSString).lastPathComponent
+        return leaf.hasPrefix("vo_") || leaf.contains("_vo_") || leaf.hasPrefix("voice_")
+    }
 
     func isPlaying(_ id: String) -> Bool {
         guard let channel = effects[id] else { return false }
@@ -77,10 +114,22 @@ final class ArtemisAudio {
             fade(music, to: Float((pan ?? 0) / 1000), ms: tag.number("time"), key: "music.pan", pan: true)
         case "seplay", "voice", "sefadein":
             let id = tag["id"] ?? "0"
+            let deferThis = isVoiceDeferred && isVoiceTag(tag, id: id)
+            if isVoiceDeferred && bootAudioLogs < 12 {
+                bootAudioLogs += 1
+                onBootAudio?("[AudioBoot] tag=\(tag.name) id=\(id) file=\(tag["file"] ?? "") deferred=\(deferThis)")
+            }
+            if deferThis {
+                if let file = tag["file"], let resolved = data(file) {
+                    deferredVoices[id] = (tag, resolved)
+                }
+                return
+            }
             stop(effects[id], fadeMs: 0)
             effects[id] = play(tag["file"], loop: tag["loop"] == "1", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, data: data)
         case "sestop", "vstop", "sefadeout":
             let id = tag["id"] ?? "0"
+            deferredVoices.removeValue(forKey: id)
             stop(effects[id], fadeMs: tag.number("time"))
             effects[id] = nil
         case "sefade":
@@ -133,6 +182,7 @@ final class ArtemisAudio {
         stopStream()
         stop(music, fadeMs: 0)
         music = nil
+        deferredVoices.removeAll()
         for channel in effects.values { stop(channel, fadeMs: 0) }
         effects.removeAll()
         output.engine.stop()

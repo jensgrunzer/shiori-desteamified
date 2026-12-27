@@ -14,6 +14,7 @@ final class ArtemisBacklogOverlayView: UIView, UITableViewDataSource, UITableVie
 
     private let snapshot: ArtemisPlayer.BacklogSnapshot
     private weak var player: ArtemisPlayer?
+    private let textScale: Double
     private let onClose: () -> Void
     private let onJump: (Int) -> Void
 
@@ -54,14 +55,31 @@ final class ArtemisBacklogOverlayView: UIView, UITableViewDataSource, UITableVie
         return max(snapshot.cardRect.maxX + 16, limit)
     }
     private var viewportTop: CGFloat { stageH * (128.0 / 1080.0) }
-    private var viewportBottom: CGFloat { stageH * (1068.0 / 1080.0) }
+    private var viewportBottom: CGFloat { stageH * (1.0 - 128.0 / 1080.0) }
     private var bodyWidthStage: Double { max(200, snapshot.textFont.width) }
     private var nameWidthStage: Double { max(200, snapshot.nameFont.width) }
 
+    private func scaledFont(_ raw: ArtemisMessages.Font, isName: Bool = false) -> ArtemisMessages.Font {
+        let s = isName ? min(textScale, 1.25) : textScale
+        guard abs(s - 1.0) > 0.005 else { return raw }
+        var spec = raw
+        spec.size *= s
+        spec.rubySize *= s
+        spec.outlineWidth *= s
+        spec.shadowDistance *= s
+        spec.kerning *= s
+        spec.lineSpacing *= s
+        spec.spaceTop *= s
+        spec.spaceBottom *= s
+        return spec
+    }
+
     init(snapshot: ArtemisPlayer.BacklogSnapshot, player: ArtemisPlayer,
+         textScale: Double = 1.0,
          onClose: @escaping () -> Void, onJump: @escaping (Int) -> Void) {
         self.snapshot = snapshot
         self.player = player
+        self.textScale = max(0.75, min(2.20, textScale))
         self.onClose = onClose
         self.onJump = onJump
         self.voiceImage = snapshot.voiceIcon.flatMap { player.stageImage($0) }.map { UIImage(cgImage: $0) }
@@ -80,7 +98,7 @@ final class ArtemisBacklogOverlayView: UIView, UITableViewDataSource, UITableVie
             UIColor.black.cgColor,
             UIColor.clear.cgColor,
         ]
-        tableFadeMask.locations = [0.0, 0.032, 0.985, 1.0]
+        tableFadeMask.locations = [0.0, 0.032, 0.968, 1.0]
         tableContainer.layer.mask = tableFadeMask
         stageContainer.addSubview(tableContainer)
 
@@ -90,7 +108,7 @@ final class ArtemisBacklogOverlayView: UIView, UITableViewDataSource, UITableVie
         tableView.indicatorStyle = .black
         tableView.bounces = true
         tableView.alwaysBounceVertical = true
-        tableView.contentInset = UIEdgeInsets(top: 12, left: 0, bottom: 16, right: 0)
+        tableView.contentInset = UIEdgeInsets(top: 12, left: 0, bottom: 12, right: 0)
         tableView.dataSource = self
         tableView.delegate = self
         tableView.estimatedRowHeight = 0
@@ -265,7 +283,8 @@ final class ArtemisBacklogOverlayView: UIView, UITableViewDataSource, UITableVie
         guard let speaker = entry.speaker, !speaker.isEmpty, let player else { return nil }
         if let hit = nameCache[entry.index] { return hit }
         trimCache(&nameCache)
-        guard let drawn = player.renderBacklogText(speaker, font: snapshot.nameFont, maxWidth: nameWidthStage, scale: renderScale) else {
+        let effNameFont = scaledFont(snapshot.nameFont, isName: true)
+        guard let drawn = player.renderBacklogText(speaker, font: effNameFont, maxWidth: nameWidthStage, scale: renderScale) else {
             return nil
         }
         let result: RenderedText = (UIImage(cgImage: drawn.image, scale: pixelScale, orientation: .up), drawn.size)
@@ -277,7 +296,8 @@ final class ArtemisBacklogOverlayView: UIView, UITableViewDataSource, UITableVie
         guard !entry.text.isEmpty, let player else { return nil }
         if let hit = bodyCache[entry.index] { return hit }
         trimCache(&bodyCache)
-        guard let drawn = player.renderBacklogText(entry.text, font: snapshot.textFont, maxWidth: bodyWidthStage, scale: renderScale) else {
+        let effBodyFont = scaledFont(snapshot.textFont)
+        guard let drawn = player.renderBacklogText(entry.text, font: effBodyFont, maxWidth: bodyWidthStage, scale: renderScale) else {
             return nil
         }
         let result: RenderedText = (UIImage(cgImage: drawn.image, scale: pixelScale, orientation: .up), drawn.size)
@@ -289,7 +309,7 @@ final class ArtemisBacklogOverlayView: UIView, UITableViewDataSource, UITableVie
         guard let sub = entry.subText, !sub.isEmpty, let subFont = snapshot.subFont, let player else { return nil }
         if let hit = subCache[entry.index] { return hit }
         trimCache(&subCache)
-        guard let drawn = player.renderBacklogText(sub, font: subFont, maxWidth: bodyWidthStage, scale: renderScale) else {
+        guard let drawn = player.renderBacklogText(sub, font: scaledFont(subFont), maxWidth: bodyWidthStage, scale: renderScale) else {
             return nil
         }
         let result: RenderedText = (UIImage(cgImage: drawn.image, scale: pixelScale, orientation: .up), drawn.size)
@@ -302,10 +322,12 @@ final class ArtemisBacklogOverlayView: UIView, UITableViewDataSource, UITableVie
         if let cached = sizeCache[entry.index] {
             sizes = cached
         } else if let player {
-            let nameH = entry.speaker.map { player.measureBacklogText($0, font: snapshot.nameFont, maxWidth: nameWidthStage).height } ?? 0
-            let bodyH = !entry.text.isEmpty ? player.measureBacklogText(entry.text, font: snapshot.textFont, maxWidth: bodyWidthStage).height : 0
+            let nameFont = scaledFont(snapshot.nameFont, isName: true)
+            let bodyFont = scaledFont(snapshot.textFont)
+            let nameH = entry.speaker.map { player.measureBacklogText($0, font: nameFont, maxWidth: nameWidthStage).height } ?? 0
+            let bodyH = !entry.text.isEmpty ? player.measureBacklogText(entry.text, font: bodyFont, maxWidth: bodyWidthStage).height : 0
             let subH = (entry.subText != nil && snapshot.subFont != nil)
-                ? player.measureBacklogText(entry.subText!, font: snapshot.subFont!, maxWidth: bodyWidthStage).height
+                ? player.measureBacklogText(entry.subText!, font: scaledFont(snapshot.subFont!), maxWidth: bodyWidthStage).height
                 : 0
             sizes = (nameH, bodyH, subH)
             sizeCache[entry.index] = sizes

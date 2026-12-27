@@ -126,7 +126,7 @@ enum SaveSync {
     /// read text). For these the newer copy simply wins; save slots still keep conflicts.
     private static func keepsConflicts(_ name: String) -> Bool {
         let file = (name as NSString).lastPathComponent.lowercased()
-        if file == "persistent" { return false }
+        if ["persistent", "saveg.dat", "system.dat", "global.json", "read.json"].contains(file) { return false }
         let stem = file.replacingOccurrences(of: "~", with: "")
         return !(stem.hasSuffix("sc.ksd") || stem.hasSuffix("su.ksd") || stem.hasSuffix("_anchor.ksd"))
     }

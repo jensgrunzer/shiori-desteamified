@@ -54,6 +54,60 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
     static let messageWindowExtendToBottomKey = "artemisMessageWindowExtendToBottom"
     static let messageTextSizePresetKey = "artemisMessageTextSizePreset"
     static let messageTextSizeCustomKey = "artemisMessageTextSizeCustom"
+    static let spriteScaleModeKey = "artemisSpriteScaleMode"
+    static let spriteCustomScaleKey = "artemisSpriteCustomScale"
+
+    enum SpriteScaleMode: String, CaseIterable, Identifiable, Sendable {
+        case balanced
+        case matchFrame
+        case smart
+        case custom
+
+        var id: String { rawValue }
+
+        var intValue: Int {
+            switch self {
+            case .smart: 0
+            case .matchFrame: 1
+            case .custom: 2
+            case .balanced: 3
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .balanced: "Area-Balanced (\u{221A}uiScale)"
+            case .matchFrame: "Match Frame (uiScale)"
+            case .smart: "Fixed 100% (Nudge Only)"
+            case .custom: "Custom (Fixed)"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .balanced: "Constant geometric mean preserving original % screen area (~90% on iPad 16:9)."
+            case .matchFrame: "Constant uiScale (~81%); preserves exact 16:9 spacing with zero cropping."
+            case .smart: "Constant 100% height; shifts inward only (may clip wide casts)."
+            case .custom: "One fixed scale applied uniformly to all sprites in every scene."
+            }
+        }
+    }
+
+    static var spriteScaleMode: SpriteScaleMode {
+        get {
+            UserDefaults.standard.string(forKey: spriteScaleModeKey)
+                .flatMap(SpriteScaleMode.init(rawValue:)) ?? .balanced
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: spriteScaleModeKey) }
+    }
+
+    static var spriteCustomScale: Double {
+        get {
+            guard UserDefaults.standard.object(forKey: spriteCustomScaleKey) != nil else { return 1.0 }
+            return max(0.70, min(1.25, UserDefaults.standard.double(forKey: spriteCustomScaleKey)))
+        }
+        set { UserDefaults.standard.set(max(0.70, min(1.25, newValue)), forKey: spriteCustomScaleKey) }
+    }
 
     enum MessageTextSizePreset: String, CaseIterable, Identifiable, Sendable {
         case gameDefault
@@ -66,8 +120,8 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
 
         var title: String {
             switch self {
-            case .gameDefault: "Game Default"
-            case .matchOriginal: "Match Original Size"
+            case .gameDefault: "Game Default (Matches Fit)"
+            case .matchOriginal: "Match Room Scale"
             case .large: "Large (+15%)"
             case .extraLarge: "Extra Large (+30%)"
             case .custom: "Custom"
@@ -76,8 +130,8 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
 
         var subtitle: String {
             switch self {
-            case .gameDefault: "Scales down proportionally with the text window."
-            case .matchOriginal: "Compensates for Fill + Fit UI downscaling (1 / uiScale)."
+            case .gameDefault: "Exact same pixel font size as Fit (Original Letterboxed)."
+            case .matchOriginal: "Matches height-filled background and 100% sprites (1 / uiScale, larger than Fit)."
             case .large: "15% larger dialogue text inside the box."
             case .extraLarge: "30% larger dialogue text (pairs best with Elongate)."
             case .custom: "Adjust freely with the slider."
@@ -104,7 +158,7 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
     enum LayoutPreset: String, CaseIterable, Identifiable, Sendable {
         case original
         case fullBleedMatched
-        case highBoxBigText
+        case smpteTitleSafe
 
         var id: String { rawValue }
 
@@ -112,7 +166,7 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
             switch self {
             case .original: "Original (Letterboxed)"
             case .fullBleedMatched: "Full-Bleed (Matched)"
-            case .highBoxBigText: "High Box (Big Text)"
+            case .smpteTitleSafe: "SMPTE Title-Safe (5%)"
             }
         }
 
@@ -121,46 +175,49 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
             case .original:
                 "Fit \u{00B7} Bottom \u{00B7} 100% text"
             case .fullBleedMatched:
-                "Fill+Fit UI \u{00B7} Smart menus \u{00B7} Orig height & text \u{00B7} Fill"
-            case .highBoxBigText:
-                "Fill+Fit UI \u{00B7} Smart menus \u{00B7} 2/3 lift \u{00B7} 130% text \u{00B7} Fill"
+                "Fill+Fit UI \u{00B7} Balanced sprites \u{00B7} Orig height \u{00B7} Fill \u{00B7} Larger text"
+            case .smpteTitleSafe:
+                "Fill+Fit UI \u{00B7} Balanced sprites \u{00B7} 5% margin \u{00B7} Floating box \u{00B7} 100% text"
             }
         }
 
         var displayMode: DisplayScaling {
             switch self {
             case .original: .fit
-            case .fullBleedMatched, .highBoxBigText: .fillFitUI
+            case .fullBleedMatched, .smpteTitleSafe: .fillFitUI
             }
         }
 
         var menuMode: MenuBackgroundMode {
             switch self {
             case .original: .fit
-            case .fullBleedMatched, .highBoxBigText: .smart
+            case .fullBleedMatched, .smpteTitleSafe: .smart
             }
+        }
+
+        var spriteMode: SpriteScaleMode {
+            .balanced
         }
 
         var windowPreset: MessageWindowPreset {
             switch self {
             case .original: .bottom
             case .fullBleedMatched: .originalAspect
-            case .highBoxBigText: .ruleOfThirds
+            case .smpteTitleSafe: .safeMargin
             }
         }
 
         var extendToBottom: Bool {
             switch self {
-            case .original: false
-            case .fullBleedMatched, .highBoxBigText: true
+            case .original, .smpteTitleSafe: false
+            case .fullBleedMatched: true
             }
         }
 
         var textSizePreset: MessageTextSizePreset {
             switch self {
-            case .original: .gameDefault
+            case .original, .smpteTitleSafe: .gameDefault
             case .fullBleedMatched: .matchOriginal
-            case .highBoxBigText: .extraLarge
             }
         }
     }
@@ -168,6 +225,7 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
     static func matchingLayoutPreset(
         scaling: DisplayScaling = current,
         menuMode: MenuBackgroundMode = menuBackgroundMode,
+        spriteMode: SpriteScaleMode = spriteScaleMode,
         windowPreset: MessageWindowPreset = messageWindowPreset,
         extendToBottom: Bool = messageWindowExtendToBottom,
         textSizePreset: MessageTextSizePreset = messageTextSizePreset
@@ -179,6 +237,7 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
             preset != .original
                 && preset.displayMode == scaling
                 && preset.menuMode == menuMode
+                && preset.spriteMode == spriteMode
                 && preset.windowPreset == windowPreset
                 && preset.extendToBottom == extendToBottom
                 && preset.textSizePreset == textSizePreset
@@ -188,6 +247,7 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
     static func applyLayoutPreset(_ preset: LayoutPreset) {
         current = preset.displayMode
         menuBackgroundMode = preset.menuMode
+        spriteScaleMode = preset.spriteMode
         messageWindowPreset = preset.windowPreset
         messageWindowExtendToBottom = preset.extendToBottom
         messageTextSizePreset = preset.textSizePreset

@@ -23,6 +23,8 @@ struct SettingsScreen: View {
     @State private var mwExtendToBottom = DisplayScaling.messageWindowExtendToBottom
     @State private var mwTextSizePreset = DisplayScaling.messageTextSizePreset
     @State private var mwTextSizeCustom = DisplayScaling.messageTextSizeCustom
+    @State private var mwSpriteScaleMode = DisplayScaling.spriteScaleMode
+    @State private var mwSpriteCustomScale = DisplayScaling.spriteCustomScale
     @State private var artemisUpscaler = ArtemisUpscaler.current
     @State private var artemisSharpness = Double(ArtemisUpscaler.currentSharpness)
     @State private var autoContinue = DisplayScaling.autoContinueLatestSave
@@ -83,6 +85,7 @@ struct SettingsScreen: View {
                     let activePreset = DisplayScaling.matchingLayoutPreset(
                         scaling: displayScaling,
                         menuMode: menuBGMode,
+                        spriteMode: mwSpriteScaleMode,
                         windowPreset: mwPreset,
                         extendToBottom: mwExtendToBottom,
                         textSizePreset: mwTextSizePreset
@@ -92,6 +95,7 @@ struct SettingsScreen: View {
                             DisplayScaling.applyLayoutPreset(preset)
                             displayScaling = preset.displayMode
                             menuBGMode = preset.menuMode
+                            mwSpriteScaleMode = preset.spriteMode
                             mwPreset = preset.windowPreset
                             mwExtendToBottom = preset.extendToBottom
                             mwTextSizePreset = preset.textSizePreset
@@ -113,14 +117,15 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Display Presets")
                 } footer: {
-                    let activePreset = DisplayScaling.matchingLayoutPreset(
+                    let footerPreset = DisplayScaling.matchingLayoutPreset(
                         scaling: displayScaling,
                         menuMode: menuBGMode,
+                        spriteMode: mwSpriteScaleMode,
                         windowPreset: mwPreset,
                         extendToBottom: mwExtendToBottom,
                         textSizePreset: mwTextSizePreset
                     )
-                    Text(activePreset == nil
+                    Text(footerPreset == nil
                          ? "Active: Custom. Tap a preset above to reset layout and text size in one step (upscaler and auto-continue stay as set)."
                          : "Applies scaling, menu reflow, textbox height, elongation, and text size together. Upscaler and auto-continue stay as set.")
                 }
@@ -153,11 +158,13 @@ struct SettingsScreen: View {
                                 customOffset: $mwCustomOffset,
                                 extendToBottom: $mwExtendToBottom,
                                 textSizePreset: $mwTextSizePreset,
-                                textSizeCustom: $mwTextSizeCustom
+                                textSizeCustom: $mwTextSizeCustom,
+                                spriteScaleMode: $mwSpriteScaleMode,
+                                spriteCustomScale: $mwSpriteCustomScale
                             )
                         } label: {
                             HStack {
-                                Label("Text Window & Size", systemImage: "rectangle.bottomthird.inset.filled")
+                                Label("Layout & Sizing", systemImage: "rectangle.bottomthird.inset.filled")
                                 Spacer()
                                 let posText = mwPreset == .custom
                                     ? String(format: "%+.1f%%", mwCustomOffset * 100)
@@ -166,7 +173,7 @@ struct SettingsScreen: View {
                                 let sizeText: String = {
                                     switch mwTextSizePreset {
                                     case .gameDefault: ""
-                                    case .matchOriginal: " \u{00B7} Orig"
+                                    case .matchOriginal: " \u{00B7} Room"
                                     case .large: " \u{00B7} 115%"
                                     case .extraLarge: " \u{00B7} 130%"
                                     case .custom: String(format: " \u{00B7} %.0f%%", mwTextSizeCustom * 100)

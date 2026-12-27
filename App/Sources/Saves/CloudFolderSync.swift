@@ -242,7 +242,9 @@ enum CloudFolderSync {
                         guard direction != .push else { continue }
                         let raw = try await transport.download(entry: r, folderID: gameFolderID, gameKey: gameKey)
                         let plain = cfg.encrypt ? try ShioriCrypto.decrypt(raw, passphrase: cfg.passphrase) : raw
-                        if localChanged && remoteChanged { backupConflict(fileURL: localURL, in: savesFolder) }
+                        if localChanged && remoteChanged && keepsConflicts(logical) {
+                            backupConflict(fileURL: localURL, in: savesFolder)
+                        }
                         try plain.write(to: localURL, options: .atomic)
                         ledger.files[logical] = LedgerEntry(
                             localMtime: fileMtime(localURL),
@@ -336,7 +338,7 @@ enum CloudFolderSync {
             let name = url.lastPathComponent
             let lower = name.lowercased()
             if ignoredDirs.contains(lower) || ignoredNames.contains(lower) { continue }
-            if lower.hasSuffix(".tmp") || lower.hasSuffix(".part") || ShioriCrypto.isEncryptedFileName(name) { continue }
+            if lower.hasSuffix(".tmp") || lower.hasSuffix(".part") || name.hasPrefix(".shiori_tmp_") || ShioriCrypto.isEncryptedFileName(name) { continue }
             guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
                   vals.isRegularFile == true,
                   let mtime = vals.contentModificationDate?.timeIntervalSince1970,
@@ -349,6 +351,17 @@ enum CloudFolderSync {
     nonisolated private static func fileMtime(_ url: URL) -> Double {
         let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey])
         return vals?.contentModificationDate?.timeIntervalSince1970 ?? Date().timeIntervalSince1970
+    }
+
+    private static let alwaysOverwriteNames: Set<String> = [
+        "persistent", "saveg.dat", "system.dat", "global.json", "read.json"
+    ]
+
+    nonisolated private static func keepsConflicts(_ name: String) -> Bool {
+        let file = (name as NSString).lastPathComponent.lowercased()
+        if alwaysOverwriteNames.contains(file) { return false }
+        let stem = file.replacingOccurrences(of: "~", with: "")
+        return !(stem.hasSuffix("sc.ksd") || stem.hasSuffix("su.ksd") || stem.hasSuffix("_anchor.ksd"))
     }
 
     nonisolated private static func backupConflict(fileURL: URL, in savesFolder: URL) {
@@ -653,16 +666,25 @@ private struct WebDAVTransport: RemoteTransport {
     }
 
     private func request(method: String, url: URL, headers: [String: String] = [:], body: Data? = nil) async throws -> (Int, HTTPURLResponse, Data) {
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         req.httpMethod = method
         let auth = Data("\(config.username):\(config.password)".utf8).base64EncodedString()
         req.setValue("Basic \(auth)", forHTTPHeaderField: "Authorization")
         req.setValue("Shiori/1.0", forHTTPHeaderField: "User-Agent")
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw CloudFolderSync.SyncError.httpError(0, "Non-HTTP response") }
-        return (http.statusCode, http, data)
+
+        var attempt = 0
+        while true {
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse else { throw CloudFolderSync.SyncError.httpError(0, "Non-HTTP response") }
+                return (http.statusCode, http, data)
+            } catch let err as URLError where attempt < 2 && (err.code == .timedOut || err.code == .networkConnectionLost || err.code == .cannotConnectToHost) {
+                attempt += 1
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
+            }
+        }
     }
 
     private func ensureCollection(url: URL) async throws {
@@ -760,7 +782,7 @@ private final class PropfindXMLParser: NSObject, XMLParserDelegate {
             if let containerPath, Self.normalizePath(hrefPath) == containerPath { return }
             let decoded = (hrefPath.removingPercentEncoding ?? hrefPath).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let leaf = (decoded as NSString).lastPathComponent
-            if !leaf.isEmpty {
+            if !leaf.isEmpty && !leaf.hasPrefix(".shiori_tmp_") {
                 entries.append(.init(id: nil, name: leaf, isCollection: currentIsCollection, size: currentSize,
                                      modified: currentModified, tag: currentTag))
             }

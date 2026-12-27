@@ -6,8 +6,8 @@
 import SwiftUI
 import UIKit
 
-/// Configures vertical placement, bottom elongation, and dialogue text scale of the
-/// Artemis message window with a live draggable preview bound to SettingsScreen.
+/// Configures sprite sizing, textbox vertical placement, bottom elongation, and
+/// dialogue text scale for `Fill + Fit UI` mode with a live draggable preview.
 struct MessageWindowPositionView: View {
     private enum SampleAspect: String, CaseIterable, Identifiable {
         case wide16x9 = "16:9"
@@ -30,6 +30,8 @@ struct MessageWindowPositionView: View {
     @Binding var extendToBottom: Bool
     @Binding var textSizePreset: DisplayScaling.MessageTextSizePreset
     @Binding var textSizeCustom: Double
+    @Binding var spriteScaleMode: DisplayScaling.SpriteScaleMode
+    @Binding var spriteCustomScale: Double
 
     @State private var sampleAspect: SampleAspect = .wide16x9
     @State private var dragStartOffset: Double?
@@ -79,6 +81,18 @@ struct MessageWindowPositionView: View {
         )
     }
 
+    private var previewSpriteScale: Double {
+        let stage = sampleAspect.stageSize
+        let vis = currentVisibleRect(stage: stage)
+        let uiScale = min(min(1.0, vis.width / stage.width), min(1.0, vis.height / stage.height))
+        switch spriteScaleMode {
+        case .balanced: return sqrt(Double(uiScale))
+        case .smart: return 1.0
+        case .matchFrame: return Double(uiScale)
+        case .custom: return spriteCustomScale
+        }
+    }
+
     private var stageShiftPx: Int {
         let vis = currentVisibleRect(stage: sampleAspect.stageSize)
         return Int((Double(vis.height) * activeOffset).rounded())
@@ -90,7 +104,8 @@ struct MessageWindowPositionView: View {
                 VStack(spacing: 12) {
                     previewCanvas
                     HStack {
-                        Text(String(format: "Lift %.1f%% \u{00B7} Text %.0f%%", activeOffset * 100, activeTextScale * 100))
+                        Text(String(format: "Lift %.1f%% \u{00B7} Text %.0f%% \u{00B7} Sprites %.0f%%",
+                                    activeOffset * 100, activeTextScale * 100, previewSpriteScale * 100))
                             .font(.caption.weight(.semibold).monospacedDigit())
                         Spacer()
                         Text("\(stageShiftPx) px (at \(Int(sampleAspect.stageSize.width))\u{00D7}\(Int(sampleAspect.stageSize.height)))")
@@ -110,7 +125,56 @@ struct MessageWindowPositionView: View {
             } header: {
                 Text("Preview (Drag Text Box)")
             } footer: {
-                Text("Elongate stretches only the textbox background down to the bottom edge while keeping text and buttons crisp and giving enlarged text more room. Dashed lines: original frame (cyan), Rule of Thirds (yellow), 5% safe margin (white).")
+                Text("Elongate stretches only the textbox background down to the bottom edge while keeping text and buttons crisp. Dashed lines: original frame (cyan), Rule of Thirds (yellow), 5% safe margin (white).")
+            }
+
+            Section {
+                ForEach(DisplayScaling.SpriteScaleMode.allCases) { option in
+                    Button {
+                        spriteScaleMode = option
+                        DisplayScaling.spriteScaleMode = option
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.title).foregroundStyle(.primary)
+                                Text(option.subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if spriteScaleMode == option {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.tint)
+                                    .fontWeight(.semibold)
+                            }
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Custom Sprite Scale")
+                        Spacer()
+                        Text(String(format: "%.0f%% (%.2f\u{00D7})", previewSpriteScale * 100, previewSpriteScale))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { previewSpriteScale },
+                            set: { newVal in
+                                spriteScaleMode = .custom
+                                spriteCustomScale = max(0.70, min(1.25, newVal))
+                                DisplayScaling.spriteScaleMode = .custom
+                                DisplayScaling.spriteCustomScale = spriteCustomScale
+                            }
+                        ),
+                        in: 0.70 ... 1.25,
+                        step: 0.02
+                    )
+                }
+            } header: {
+                Text("Sprite Size")
+            } footer: {
+                Text("Keeps all characters at one constant scale across every scene so heights never shift when characters enter or leave.")
             }
 
             Section {
@@ -171,7 +235,7 @@ struct MessageWindowPositionView: View {
                 }
             }
 
-            Section("Position Presets") {
+            Section("Text Window Position") {
                 ForEach(DisplayScaling.MessageWindowPreset.allCases) { option in
                     Button {
                         applyPreset(option)
@@ -195,9 +259,7 @@ struct MessageWindowPositionView: View {
                         }
                     }
                 }
-            }
 
-            Section("Fine Position Adjustment") {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("Vertical Offset")
@@ -220,15 +282,22 @@ struct MessageWindowPositionView: View {
                         step: 0.005
                     )
                 }
-                Button("Reset Position & Text Size") {
+            }
+
+            Section {
+                Button("Reset Layout & Sizing") {
                     applyPreset(.bottom)
                     applyTextSizePreset(.gameDefault)
+                    spriteScaleMode = .balanced
+                    spriteCustomScale = 1.0
+                    DisplayScaling.spriteScaleMode = .balanced
+                    DisplayScaling.spriteCustomScale = 1.0
                     extendToBottom = false
                 }
-                .disabled(preset == .bottom && customOffset == 0 && textSizePreset == .gameDefault && !extendToBottom)
+                .disabled(preset == .bottom && customOffset == 0 && textSizePreset == .gameDefault && spriteScaleMode == .balanced && !extendToBottom)
             }
         }
-        .navigationTitle("Text Window & Size")
+        .navigationTitle("Layout & Sizing")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: extendToBottom) { _, on in
             DisplayScaling.messageWindowExtendToBottom = on
@@ -278,6 +347,7 @@ struct MessageWindowPositionView: View {
         let stage = sampleAspect.stageSize
         let vis = currentVisibleRect(stage: stage)
         let uiScale = min(min(1.0, vis.width / stage.width), min(1.0, vis.height / stage.height))
+        let sprScale = CGFloat(previewSpriteScale)
 
         return Color.clear
             .aspectRatio(aspect, contentMode: .fit)
@@ -312,9 +382,9 @@ struct MessageWindowPositionView: View {
                             endPoint: .bottom
                         )
 
-                        HStack(spacing: w * 0.22) {
-                            spriteSilhouette(width: w * 0.22 * uiScale, height: h * 0.80 * uiScale)
-                            spriteSilhouette(width: w * 0.22 * uiScale, height: h * 0.76 * uiScale)
+                        HStack(spacing: w * 0.18 * sprScale) {
+                            spriteSilhouette(width: w * 0.21 * sprScale, height: h * 0.78 * sprScale)
+                            spriteSilhouette(width: w * 0.21 * sprScale, height: h * 0.74 * sprScale)
                         }
                         .frame(width: w, height: h, alignment: .bottom)
 
