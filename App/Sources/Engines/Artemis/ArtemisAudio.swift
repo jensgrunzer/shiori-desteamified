@@ -88,6 +88,17 @@ final class ArtemisAudio {
     /// Master volume (0...1) for the music (nil) or an effect id, read every frame.
     var masterVolume: @MainActor (String?) -> Float = { _ in 1 }
 
+    init() {
+        output.isNodePaused = { [weak self] node in
+            guard let self else { return false }
+            return self.musicPausedByUser && self.music?.node === node
+        }
+        output.shouldKeepEnginePaused = { [weak self] in
+            guard let self else { return false }
+            return self.musicPausedByUser && !self.hasActiveNonMusicAudio()
+        }
+    }
+
     func releaseDeferredVoices() {
         guard isVoiceDeferred else { return }
         isVoiceDeferred = false
@@ -302,20 +313,21 @@ final class ArtemisAudio {
         let node = AVAudioPlayerNode()
         let channel = Channel(node: node, gain: fadeIn > 0 ? 0 : Float(gain / 1000), pan: Float(pan / 1000))
         node.pan = channel.pan
+        let shouldStartEngine = !(isMusic && musicPausedByUser && !hasActiveNonMusicAudio())
         // A-B repeat: "<name>_a" plays once, then "<name>_b" loops (when it exists).
         if loop, file.hasSuffix("_a"), let loopPart = self.buffer(String(file.dropLast(2)) + "_b", data: data)?.buffer,
            loopPart.format == buffer.format {
-            output.attach(node, format: buffer.format, resume: .loop(loopPart))
+            output.attach(node, format: buffer.format, resume: .loop(loopPart), start: shouldStartEngine)
             node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
             node.scheduleBuffer(loopPart, at: nil, options: [.loops], completionHandler: nil)
         } else if loop {
-            output.attach(node, format: buffer.format, resume: .loop(buffer))
+            output.attach(node, format: buffer.format, resume: .loop(buffer), start: shouldStartEngine)
             node.scheduleBuffer(buffer, at: nil, options: [.loops], completionHandler: nil)
         } else {
             let key = ObjectIdentifier(channel)
             // After an audio restart the rest plays on and ends the sound (stopping the node
             // for the restart calls this handler early, so it is ignored then).
-            output.attach(node, format: buffer.format, resume: .once(buffer) { [weak self] in self?.markFinished(key) })
+            output.attach(node, format: buffer.format, resume: .once(buffer) { [weak self] in self?.markFinished(key) }, start: shouldStartEngine)
             let restart = output.restarts
             node.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 Task { @MainActor in
@@ -334,9 +346,8 @@ final class ArtemisAudio {
             musicDuration = Double(buffer.frameLength) / max(1.0, buffer.format.sampleRate)
             musicStartedAt = CACurrentMediaTime()
             musicPausedElapsed = 0
-            if musicPausedByUser {
-                node.pause()
-            } else {
+            if !musicPausedByUser {
+                output.ensureRunning()
                 node.play()
             }
             #if os(iOS)
@@ -418,10 +429,22 @@ final class ArtemisAudio {
                 fade.completion?()
             }
         }
-        if musicPausedByUser, let music, music.node.isPlaying {
-            music.node.pause()
+        if musicPausedByUser {
+            if let music, music.node.isPlaying {
+                music.node.pause()
+            }
+            if output.engine.isRunning && !hasActiveNonMusicAudio() {
+                output.pauseEngine()
+            }
         }
         apply()
+    }
+
+    private func hasActiveNonMusicAudio() -> Bool {
+        if stream != nil { return true }
+        if effects.values.contains(where: { $0.node.isPlaying && !$0.finished }) { return true }
+        let musicNode = music?.node
+        return fades.values.contains(where: { $0.channel.node !== musicNode })
     }
 
     private func currentMusicElapsed() -> Double {
@@ -479,6 +502,9 @@ final class ArtemisAudio {
         }
         musicPausedByUser = true
         music?.node.pause()
+        if !hasActiveNonMusicAudio() {
+            output.pauseEngine()
+        }
         updateNowPlayingInfo()
     }
 
@@ -489,9 +515,7 @@ final class ArtemisAudio {
             musicStartedAt = CACurrentMediaTime() - musicPausedElapsed
         }
         if let music {
-            if !output.engine.isRunning {
-                try? output.engine.start()
-            }
+            output.ensureRunning()
             music.node.play()
         }
         apply()

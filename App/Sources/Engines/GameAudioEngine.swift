@@ -55,6 +55,8 @@ final class GameAudioEngine {
     private(set) var restarts = 0
     private var closed = false
     private var recovering = false
+    var isNodePaused: (AVAudioPlayerNode) -> Bool = { _ in false }
+    var shouldKeepEnginePaused: () -> Bool = { false }
 
     var mainMixerNode: AVAudioMixerNode { engine.mainMixerNode }
 
@@ -76,11 +78,20 @@ final class GameAudioEngine {
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 
-    /// Attaches a player node for a sound in `format`, starting the engine if it isn't.
-    func attach(_ node: AVAudioPlayerNode, format: AVAudioFormat, resume: Resume? = nil) {
+    /// Attaches a player node for a sound in `format`, optionally starting the engine.
+    func attach(_ node: AVAudioPlayerNode, format: AVAudioFormat, resume: Resume? = nil, start: Bool = true) {
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
         live[ObjectIdentifier(node)] = Live(node: node, format: format, resume: resume)
+        if start { startIfNeeded() }
+    }
+
+    func pauseEngine() {
+        guard !closed, engine.isRunning else { return }
+        engine.pause()
+    }
+
+    func ensureRunning() {
         startIfNeeded()
     }
 
@@ -150,6 +161,9 @@ final class GameAudioEngine {
             NSLog("%@", "\(self.name): \(reason), nothing playing")
             return
         }
+        if !rebuild, !force, shouldKeepEnginePaused() {
+            return
+        }
         recovering = true
         defer { recovering = false }
         restarts += 1
@@ -192,7 +206,20 @@ final class GameAudioEngine {
         }
         engine.mainMixerNode.outputVolume = volume
         engine.prepare()
-        startIfNeeded()
+        let willPlayAny = entries.contains { _, entry in
+            guard let node = entry.node else { return false }
+            switch entry.resume {
+            case .loop:
+                return !isNodePaused(node)
+            case .once, .stream:
+                return true
+            case nil:
+                return false
+            }
+        }
+        if willPlayAny {
+            startIfNeeded()
+        }
         var resumed = 0
         for (key, entry) in entries {
             guard let node = entry.node else { continue }
@@ -200,8 +227,10 @@ final class GameAudioEngine {
             case .loop(let buffer):
                 live[key]?.started = CACurrentMediaTime()
                 node.scheduleBuffer(buffer, at: nil, options: .loops)
-                node.play()
-                resumed += 1
+                if willPlayAny && !isNodePaused(node) {
+                    node.play()
+                    resumed += 1
+                }
             case .once(let buffer, let onEnd):
                 let rate = buffer.format.sampleRate
                 let seconds = min(max(played[key] ?? .infinity, 0), Double(buffer.frameLength) / rate)
