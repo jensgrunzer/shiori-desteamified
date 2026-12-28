@@ -19,7 +19,9 @@ struct SavesSection: View {
     let record: GameRecord
     @Environment(GameLibrary.self) private var games
     @Environment(RemoteLibraryStore.self) private var remoteStore
+    @Environment(VNDBAccountStore.self) private var vndb
     @State private var iCloud = false
+    @State private var editingPlaytime = false
     @State private var cloudGame = true
     @State private var steamCloud = false
     @State private var syncRequested = false
@@ -101,6 +103,18 @@ struct SavesSection: View {
         .onChange(of: steamCloud) { _, on in setSteamCloud(on) }
         .onChange(of: syncing) { _, now in if !now { syncRequested = false; refreshSaves() } }
         .task(id: appID) { refreshSaves() }
+        .sheet(isPresented: $editingPlaytime) {
+            PlaytimeEditorSheet(
+                game: game,
+                engine: record.engine?.engine,
+                steamAppID: LocalGameID.isLocal(appID)
+                    ? vndb.state.localGames.first(where: { $0.appID == appID })?.steamAppID
+                    : appID,
+                vndbID: vndb.vndbID(for: appID),
+                gameFolder: games.folder(appID: appID, name: game.name),
+                onSaved: { refreshSaves() }
+            )
+        }
     }
 
     private var iCloudRow: some View {
@@ -188,10 +202,25 @@ struct SavesSection: View {
         }
     }
 
-    @ViewBuilder private var playtimeRow: some View {
+    private var playtimeRow: some View {
         let secs = PlaytimeTracker.shared.seconds(for: appID)
-        if secs > 0 {
-            GamePageValueRow(title: "Playtime", value: PlaytimeTracker.format(seconds: secs))
+        return GamePageRow {
+            Button { editingPlaytime = true } label: {
+                HStack {
+                    Text("Playtime")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text(secs > 0 ? PlaytimeTracker.format(seconds: secs) : "0m")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Image(systemName: "pencil")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(games.runningGameAppID == appID)
         }
     }
 
@@ -420,6 +449,146 @@ private struct SaveImportPresenter: ViewModifier {
             } message: {
                 Text(importError ?? "")
             }
+    }
+}
+
+private struct PlaytimeEditorSheet: View {
+    let game: LibraryGame
+    let engine: String?
+    let steamAppID: UInt32?
+    let vndbID: String?
+    let gameFolder: URL
+    let onSaved: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var entries: [PlaytimeTracker.DeviceEntry] = []
+    @State private var removedIDs: Set<String> = []
+    @State private var hoursText = "0"
+    @State private var minutesText = "0"
+    @State private var errorMessage: String?
+
+    private var editedDeviceSeconds: Int64 {
+        let h = max(0, Int64(hoursText.trimmingCharacters(in: .whitespaces)) ?? 0)
+        let m = max(0, min(59, Int64(minutesText.trimmingCharacters(in: .whitespaces)) ?? 0))
+        return h * 3600 + m * 60
+    }
+
+    private var otherEntries: [PlaytimeTracker.DeviceEntry] {
+        entries.filter { !$0.isCurrentDevice && !removedIDs.contains($0.id) }
+    }
+
+    private var projectedTotalSeconds: Int64 {
+        otherEntries.reduce(editedDeviceSeconds) { $0 + $1.seconds }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Text("Hours")
+                        Spacer()
+                        TextField("0", text: $hoursText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 90)
+                    }
+                    HStack {
+                        Text("Minutes")
+                        Spacer()
+                        TextField("0", text: $minutesText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 90)
+                    }
+                } header: {
+                    Text("This Device")
+                } footer: {
+                    Text("Updates local UserDefaults and saves/shiori_playtime.json. If lowering playtime below an older cloud copy, remove the remote copy before syncing so max() merging does not restore it.")
+                }
+
+                if !otherEntries.isEmpty {
+                    Section("Other Devices") {
+                        ForEach(otherEntries) { entry in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.isPlaynite ? "Playnite PC" : entry.model)
+                                    Text(entry.id)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Text(PlaytimeTracker.format(seconds: entry.seconds))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                if !entry.isPlaynite {
+                                    Button(role: .destructive) {
+                                        removedIDs.insert(entry.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    LabeledContent("New Total") {
+                        Text(PlaytimeTracker.format(seconds: projectedTotalSeconds))
+                            .monospacedDigit()
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Edit Playtime")
+            .inlineNavigationTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                }
+            }
+            .onAppear(perform: load)
+        }
+    }
+
+    private func load() {
+        let loaded = PlaytimeTracker.shared.deviceEntries(appID: game.appID, gameFolder: gameFolder)
+        entries = loaded
+        let current = loaded.first(where: { $0.isCurrentDevice })?.seconds ?? 0
+        hoursText = String(current / 3600)
+        minutesText = String((current % 3600) / 60)
+    }
+
+    private func save() {
+        do {
+            try PlaytimeTracker.shared.setDeviceSeconds(
+                appID: game.appID,
+                name: game.name,
+                engine: engine,
+                steamAppID: steamAppID,
+                vndbID: vndbID,
+                gameFolder: gameFolder,
+                seconds: editedDeviceSeconds,
+                removeDeviceIDs: removedIDs
+            )
+            onSaved()
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }
 #endif

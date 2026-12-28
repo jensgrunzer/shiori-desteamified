@@ -263,6 +263,104 @@ final class PlaytimeTracker {
         return "\(secs)s"
     }
 
+    struct DeviceEntry: Identifiable, Sendable {
+        let id: String
+        let seconds: Int64
+        let lastPlayed: Date
+        let model: String
+        let isCurrentDevice: Bool
+        var isPlaynite: Bool { id.lowercased().hasPrefix("playnite-") }
+    }
+
+    func deviceEntries(appID: UInt32, gameFolder: URL) -> [DeviceEntry] {
+        let currentID = Self.deviceID
+        let localFloor = Int64(UserDefaults.standard.double(forKey: Self.secondsKey(appID)).rounded(.down))
+        let record = loadRecord(gameFolder: gameFolder)
+        var devices = record?.devices ?? [:]
+        if devices[currentID] == nil, localFloor > 0 {
+            devices[currentID] = DeviceRecord(seconds: localFloor, lastPlayed: .now, model: Self.deviceModel)
+        }
+        return devices.map { key, val in
+            DeviceEntry(
+                id: key,
+                seconds: max(0, val.seconds),
+                lastPlayed: val.lastPlayed,
+                model: val.model,
+                isCurrentDevice: key == currentID
+            )
+        }.sorted { lhs, rhs in
+            if lhs.isCurrentDevice != rhs.isCurrentDevice { return lhs.isCurrentDevice }
+            if lhs.isPlaynite != rhs.isPlaynite { return !lhs.isPlaynite }
+            return lhs.lastPlayed > rhs.lastPlayed
+        }
+    }
+
+    func loadRecord(gameFolder: URL) -> Record? {
+        let fileURL = gameFolder
+            .appendingPathComponent("saves", isDirectory: true)
+            .appendingPathComponent(Self.fileName)
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? Self.makeDecoder().decode(Record.self, from: data)
+    }
+
+    /// Directly sets this device's tracked seconds (including lowering it) and optionally removes
+    /// stale device UUID entries from `shiori_playtime.json`.
+    func setDeviceSeconds(
+        appID: UInt32,
+        name: String,
+        engine: String?,
+        steamAppID: UInt32?,
+        vndbID: String?,
+        gameFolder: URL,
+        seconds newSeconds: Int64,
+        removeDeviceIDs: Set<String> = []
+    ) throws {
+        guard appID != 0, !Self.isScreenshotLibrary else { return }
+        let clamped = max(0, newSeconds)
+        let now = Date.now
+        let currentID = Self.deviceID
+        let savesFolder = gameFolder.appendingPathComponent("saves", isDirectory: true)
+        let fileURL = savesFolder.appendingPathComponent(Self.fileName)
+
+        let existing = loadRecord(gameFolder: gameFolder)
+        var devices = existing?.devices ?? [:]
+        for rid in removeDeviceIDs where rid != currentID && !rid.lowercased().hasPrefix("playnite-") {
+            devices.removeValue(forKey: rid)
+        }
+        if clamped > 0 {
+            devices[currentID] = DeviceRecord(seconds: clamped, lastPlayed: now, model: Self.deviceModel)
+        } else {
+            devices.removeValue(forKey: currentID)
+        }
+
+        UserDefaults.standard.set(Double(clamped), forKey: Self.secondsKey(appID))
+        if var session = active, session.appID == appID, session.segmentStartUptime != nil {
+            session.segmentStartUptime = ProcessInfo.processInfo.systemUptime
+            active = session
+        }
+
+        let total = devices.values.reduce(Int64(0)) { $0 + max(0, $1.seconds) }
+        let nonPlayniteTotal = devices.filter { !$0.key.lowercased().hasPrefix("playnite-") }
+            .values.reduce(Int64(0)) { $0 + max(0, $1.seconds) }
+        let latest = devices.values.map(\.lastPlayed).max() ?? now
+        let record = Record(
+            appID: appID,
+            steamAppID: steamAppID ?? existing?.steamAppID,
+            vndbID: vndbID ?? existing?.vndbID,
+            name: name,
+            engine: engine ?? existing?.engine,
+            ipadSeconds: nonPlayniteTotal,
+            lastPlayed: latest,
+            updatedAt: now,
+            devices: devices
+        )
+
+        try FileManager.default.createDirectory(at: savesFolder, withIntermediateDirectories: true)
+        let data = try Self.makeEncoder().encode(record)
+        try data.write(to: fileURL, options: .atomic)
+        totalSeconds[appID] = total
+    }
+
     // MARK: - Internal
 
     private func startPeriodicFlush() {

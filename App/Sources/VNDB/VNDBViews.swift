@@ -5,6 +5,7 @@
 #if os(iOS)
 import Kingfisher
 import SwiftUI
+import UIKit
 
 /// Settings › VNDB: personal access token, list sync, and explicit art filter.
 struct SettingsVNDBSection: View {
@@ -192,9 +193,11 @@ struct VNDBSection: View {
     let game: LibraryGame
     let model: GamePageModel
     @Environment(VNDBAccountStore.self) private var vndb
+    @Environment(\.openURL) private var openURL
     @State private var expandedSynopsis = false
     @State private var savingList = false
     @State private var listError: String?
+    @State private var playtimePrompt: (vnID: String, seconds: Int64)?
 
     var body: some View {
         let vn = vndb.vndbEntry(for: game.appID)
@@ -252,6 +255,27 @@ struct VNDBSection: View {
                 }
             }
         }
+        .alert(
+            "Submit Playtime to VNDB?",
+            isPresented: Binding(get: { playtimePrompt != nil }, set: { if !$0 { playtimePrompt = nil } }),
+            presenting: playtimePrompt
+        ) { prompt in
+            Button("Copy & Open vndb.org") {
+                let totalMin = max(1, prompt.seconds / 60)
+                let h = totalMin / 60
+                let m = totalMin % 60
+                UIPasteboard.general.string = h > 0 ? "\(h)h \(m)m" : "\(m)m"
+                if let url = URL(string: "https://vndb.org/\(prompt.vnID)") {
+                    openURL(url)
+                }
+                playtimePrompt = nil
+            }
+            Button("Not Now", role: .cancel) { playtimePrompt = nil }
+        } message: { prompt in
+            let totalMin = max(1, prompt.seconds / 60)
+            let formatted = PlaytimeTracker.format(seconds: prompt.seconds)
+            Text("Marked as Finished with \(formatted) (\(totalMin) min) tracked. VNDB's API does not accept length votes directly, so Shiori can copy your playtime and open \(prompt.vnID) in your browser.")
+        }
     }
 
     @ViewBuilder private func listControls(vnID: String, entry: VNDBListEntry?) -> some View {
@@ -299,10 +323,34 @@ struct VNDBSection: View {
         listError = nil
         defer { savingList = false }
         do {
-            try await vndb.updateListEntry(vnID: vnID, statusLabelID: labelID, vote: nil)
+            let isFinishing = (labelID == 2)
+            let existingFinished = vndb.listEntry(for: vnID)?.finished
+            let finishedDate: String? = (isFinishing && (existingFinished == nil || existingFinished?.isEmpty == true))
+                ? Self.todayISODate()
+                : nil
+            try await vndb.updateListEntry(
+                vnID: vnID,
+                statusLabelID: labelID,
+                vote: nil,
+                finished: finishedDate
+            )
+            if isFinishing {
+                let secs = PlaytimeTracker.shared.seconds(for: game.appID)
+                if secs >= 60 {
+                    playtimePrompt = (vnID, secs)
+                }
+            }
         } catch {
             listError = error.localizedDescription
         }
+    }
+
+    private static func todayISODate() -> String {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df.string(from: .now)
     }
 
     private func updateVote(vnID: String, scoreOutOfTen: Int) async {
