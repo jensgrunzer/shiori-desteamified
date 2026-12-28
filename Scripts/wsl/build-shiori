@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[ -f "$HOME/.local/share/swiftly/env.sh" ] && . "$HOME/.local/share/swiftly/env.sh"
+export PATH="$HOME/.local/bin:$PATH"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+SRC_SHIORI="${SHIORI_SRC:-$REPO_ROOT}"
+SRC_ARTEMIS="${SHIORI_ARTEMIS:-$(dirname "$REPO_ROOT")/ArtemisKit}"
+VENDOR_STORE="${SHIORI_VENDOR_STORE:-$HOME/.local/share/shiori-vendor}"
+BUILD_ROOT="${SHIORI_BUILD_ROOT:-$HOME/shiori-build}"
+BUILD_SRC="$BUILD_ROOT/src"
+OUT_IPA="${SHIORI_OUT_IPA:-$BUILD_ROOT/Shiori-unsigned.ipa}"
+
+SHIMS_PY="$SCRIPT_DIR/shiori-xtool-shims.py"
+if [ ! -f "$SHIMS_PY" ] && [ -f "$HOME/.local/bin/shiori-xtool-shims.py" ]; then
+  SHIMS_PY="$HOME/.local/bin/shiori-xtool-shims.py"
+fi
+
+CONFIG="release"
+LOCAL_ARTEMIS=0
+CLEAN=0
+IMPORT_VENDOR=""
+
+usage() {
+  cat <<USAGE
+Usage: build-shiori [options]
+
+Builds an unsigned arm64 Shiori IPA locally via xtool 2.0 (for LiveContainer).
+
+Options:
+  --import-vendor <path>   Import Shiori-Vendor-And-Assets.zip or .tar.gz once
+  --local-artemis          Use local ArtemisKit checkout instead of GitHub URL
+  --src <dir>              Override shiori-desteamified source directory
+  --artemis <dir>          Override local ArtemisKit source directory
+  --out <path>             Output IPA path (default: $OUT_IPA)
+  --debug                  Build Debug configuration (faster iteration)
+  --release                Build Release configuration (default)
+  --clean                  Clear cached xtool/XcodeGen build state first
+  -h, --help               Show this help
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --import-vendor) IMPORT_VENDOR="${2:-}"; shift 2 ;;
+    --local-artemis) LOCAL_ARTEMIS=1; shift ;;
+    --src)           SRC_SHIORI="${2:-}"; shift 2 ;;
+    --artemis)       SRC_ARTEMIS="${2:-}"; shift 2 ;;
+    --out)           OUT_IPA="${2:-}"; shift 2 ;;
+    --debug)         CONFIG="debug"; shift ;;
+    --release)       CONFIG="release"; shift ;;
+    --clean)         CLEAN=1; shift ;;
+    -h|--help)       usage; exit 0 ;;
+    *)               echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+# Optional: import Vendor/ frameworks (+ optional compiled Assets.car/AppIcon PNGs)
+if [ -n "$IMPORT_VENDOR" ]; then
+  [ -f "$IMPORT_VENDOR" ] || { echo "Missing archive: $IMPORT_VENDOR" >&2; exit 1; }
+  echo "=== Importing Vendor & Assets from $IMPORT_VENDOR ==="
+  rm -rf "$VENDOR_STORE"
+  mkdir -p "$VENDOR_STORE"
+  case "$IMPORT_VENDOR" in
+    *.zip)
+      TMP_UZ="$(mktemp -d)"
+      unzip -q "$IMPORT_VENDOR" -d "$TMP_UZ"
+      INNER="$(find "$TMP_UZ" -maxdepth 2 -name '*.tar.gz' -print -quit)"
+      if [ -n "$INNER" ]; then
+        tar -xzf "$INNER" -C "$VENDOR_STORE"
+      else
+        cp -a "$TMP_UZ"/. "$VENDOR_STORE"/
+      fi
+      rm -rf "$TMP_UZ"
+      ;;
+    *.tar.gz|*.tgz)
+      tar -xzf "$IMPORT_VENDOR" -C "$VENDOR_STORE"
+      ;;
+    *)
+      echo "Unsupported archive format (expected .zip or .tar.gz): $IMPORT_VENDOR" >&2
+      exit 1
+      ;;
+  esac
+  find "$VENDOR_STORE" -name '._*' -delete
+  for fw in ShioriFFmpeg ShioriVPX ShioriKrkr ShioriSiglus RenPy7 RenPy8; do
+    [ -d "$VENDOR_STORE/Vendor/$fw.xcframework" ] || {
+      echo "Missing $VENDOR_STORE/Vendor/$fw.xcframework after import" >&2
+      exit 1
+    }
+  done
+  echo "Imported Vendor & Assets into $VENDOR_STORE"
+  if [ ! -d "$VENDOR_STORE/assets" ]; then
+    echo "Warning: assets/ folder not found inside archive (Assets.car won't be copied)." >&2
+  fi
+fi
+
+# Verify prerequisites
+command -v xtool >/dev/null 2>&1 || { echo "xtool not found on PATH." >&2; exit 1; }
+command -v xcodegen >/dev/null 2>&1 || { echo "xcodegen not found on PATH." >&2; exit 1; }
+[ -f "$SHIMS_PY" ] || { echo "Missing shiori-xtool-shims.py beside build-shiori." >&2; exit 1; }
+[ -d "$SRC_SHIORI" ] || { echo "Missing source dir: $SRC_SHIORI" >&2; exit 1; }
+[ -d "$VENDOR_STORE/Vendor" ] || {
+  echo "Vendor frameworks not imported yet." >&2
+  echo "Run: $0 --import-vendor <path-to-Shiori-Vendor-And-Assets.zip>" >&2
+  exit 1
+}
+
+if [ "$CLEAN" -eq 1 ]; then
+  echo "=== Cleaning $BUILD_ROOT ==="
+  rm -rf "$BUILD_SRC/xtool" "$BUILD_SRC/Shiori.xcodeproj" "$BUILD_SRC/project-xtool.yml"
+fi
+
+mkdir -p "$BUILD_SRC"
+
+# Sync source to fast WSL ext4 (keeps Vendor/ and xtool/ build cache warm)
+echo "=== Syncing shiori-desteamified -> $BUILD_SRC ==="
+rsync -a --delete \
+  --exclude '.git/' \
+  --exclude 'Vendor/' \
+  --exclude 'build/' \
+  --exclude 'build-device/' \
+  --exclude 'xtool/' \
+  --exclude 'Shiori.xcodeproj/' \
+  --exclude 'project-xtool.yml' \
+  --exclude 'xtool.yml' \
+  --exclude '.build/' \
+  "$SRC_SHIORI/" "$BUILD_SRC/"
+
+ARTEMIS_ARG=""
+if [ "$LOCAL_ARTEMIS" -eq 1 ]; then
+  [ -d "$SRC_ARTEMIS" ] || { echo "Missing ArtemisKit dir: $SRC_ARTEMIS" >&2; exit 1; }
+  BUILD_ARTEMIS="$BUILD_ROOT/ArtemisKit"
+  mkdir -p "$BUILD_ARTEMIS"
+  echo "=== Syncing local ArtemisKit -> $BUILD_ARTEMIS ==="
+  rsync -a --delete --exclude '.git/' --exclude '.build/' "$SRC_ARTEMIS/" "$BUILD_ARTEMIS/"
+  ARTEMIS_ARG="$BUILD_ARTEMIS"
+fi
+
+# xtool shims: GeneratedAssetSymbols + optional @Entry defaults
+python3 "$SHIMS_PY" "$BUILD_SRC"
+
+# Link cached Vendor/ frameworks into build tree
+rm -rf "$BUILD_SRC/Vendor"
+ln -s "$VENDOR_STORE/Vendor" "$BUILD_SRC/Vendor"
+
+# Patch project.yml -> project-xtool.yml (drops ShioriTV, Assets.xcassets/actool, and signing)
+echo "=== Generating project-xtool.yml & Shiori.xcodeproj ==="
+python3 - "$BUILD_SRC/project.yml" "$BUILD_SRC/project-xtool.yml" "$ARTEMIS_ARG" <<'PY'
+import sys, yaml
+
+src_path, dst_path, artemis_path = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(src_path, "r", encoding="utf-8") as f:
+    spec = yaml.safe_load(f)
+
+spec.pop("configFiles", None)
+
+targets = spec.get("targets", {})
+targets.pop("ShioriTV", None)
+if "schemes" in spec:
+    spec["schemes"].pop("ShioriTV", None)
+
+shiori = targets["Shiori"]
+# Exclude Assets.xcassets so Linux xtool doesn't fail on actool; prebuilt Assets.car is copied post-build.
+for s in shiori.get("sources", []):
+    if isinstance(s, dict) and s.get("path") == "App/Resources":
+        ex = list(s.get("excludes", []))
+        if "Assets.xcassets/**" not in ex:
+            ex.append("Assets.xcassets/**")
+        s["excludes"] = ex
+
+for container in (spec.setdefault("settings", {}).setdefault("base", {}),
+                  shiori.setdefault("settings", {}).setdefault("base", {})):
+    container["CODE_SIGN_STYLE"] = "Manual"
+    container["CODE_SIGNING_ALLOWED"] = "NO"
+    container["CODE_SIGNING_REQUIRED"] = "NO"
+    container["CODE_SIGN_IDENTITY"] = ""
+    container["DEVELOPMENT_TEAM"] = ""
+    container["CLANG_ENABLE_MODULES"] = "YES"
+    container["CLANG_ENABLE_OBJC_ARC"] = "YES"
+    container.pop("ASSETCATALOG_COMPILER_APPICON_NAME", None)
+
+if artemis_path:
+    spec.setdefault("packages", {})["ArtemisKit"] = {"path": artemis_path}
+
+with open(dst_path, "w", encoding="utf-8") as f:
+    yaml.safe_dump(spec, f, sort_keys=False, allow_unicode=True)
+PY
+
+(
+  cd "$BUILD_SRC"
+  xcodegen generate --spec project-xtool.yml
+  [ -f xtool.yml ] || printf 'version: 1\n' > xtool.yml
+  echo "=== Building Shiori ($CONFIG) via xtool ==="
+  xtool dev build --scheme Shiori -c "$CONFIG"
+)
+
+APP_PATH="$(find "$BUILD_SRC/xtool" -maxdepth 2 -type d -name "Shiori*.app" -print -quit)"
+if [ -z "$APP_PATH" ]; then
+  echo "Built Shiori.app not found under $BUILD_SRC/xtool" >&2
+  find "$BUILD_SRC/xtool" -maxdepth 3 2>/dev/null || true
+  exit 1
+fi
+echo "Found app bundle: $APP_PATH"
+
+# Copy prebuilt Assets.car & AppIcon PNGs and package unsigned IPA for LiveContainer
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+mkdir -p "$STAGE/Payload"
+cp -a "$APP_PATH" "$STAGE/Payload/Shiori.app"
+
+if [ -d "$VENDOR_STORE/assets" ]; then
+  cp -a "$VENDOR_STORE/assets/." "$STAGE/Payload/Shiori.app/"
+
+  # Inject CFBundleIcons so iOS/LiveContainer picks up prebuilt Assets.car & AppIcon PNGs
+  python3 - "$STAGE/Payload/Shiori.app/Info.plist" <<'PLISTPY'
+import plistlib, sys
+p = sys.argv[1]
+with open(p, "rb") as f:
+    pl = plistlib.load(f)
+pl["CFBundleIcons"] = {
+    "CFBundlePrimaryIcon": {
+        "CFBundleIconFiles": ["AppIcon60x60"],
+        "CFBundleIconName": "AppIcon",
+    }
+}
+pl["CFBundleIcons~ipad"] = {
+    "CFBundlePrimaryIcon": {
+        "CFBundleIconFiles": ["AppIcon60x60", "AppIcon76x76"],
+        "CFBundleIconName": "AppIcon",
+    }
+}
+with open(p, "wb") as f:
+    plistlib.dump(pl, f)
+print("Injected CFBundleIcons & CFBundleIcons~ipad into", p)
+PLISTPY
+fi
+
+# Sanity check main binary architecture
+BIN_INFO="$(file "$STAGE/Payload/Shiori.app/Shiori")"
+echo "Binary: $BIN_INFO"
+echo "$BIN_INFO" | grep -q "arm64" || { echo "Error: Shiori binary is not arm64!" >&2; exit 1; }
+
+mkdir -p "$(dirname "$OUT_IPA")"
+rm -f "$BUILD_ROOT/Shiori-unsigned.ipa"
+# Pack unchanged frameworks/assets first (-0 uncompressed, deterministic order) and the
+# changing Shiori executable last so Syncthing reuses unchanged blocks from offset 0.
+(
+  cd "$STAGE"
+  find Payload \( -type f -o -type l \) \
+    ! -path 'Payload/Shiori.app/Shiori' \
+    ! -path 'Payload/Shiori.app/Info.plist' \
+    | LC_ALL=C sort \
+    | zip -0 -y -q -@ "$BUILD_ROOT/Shiori-unsigned.ipa"
+  find Payload -type d -empty | LC_ALL=C sort | zip -0 -y -q -g -@ "$BUILD_ROOT/Shiori-unsigned.ipa" || true
+  printf 'Payload/Shiori.app/Info.plist\nPayload/Shiori.app/Shiori\n' \
+    | zip -0 -y -q -g -@ "$BUILD_ROOT/Shiori-unsigned.ipa"
+)
+if [ "$OUT_IPA" != "$BUILD_ROOT/Shiori-unsigned.ipa" ]; then
+  cp -f "$BUILD_ROOT/Shiori-unsigned.ipa" "$OUT_IPA.tmp"
+  mv -f "$OUT_IPA.tmp" "$OUT_IPA"
+fi
+rm -rf "$STAGE"
+trap - EXIT
+
+echo "Done! Wrote:"
+ls -lh "$OUT_IPA"

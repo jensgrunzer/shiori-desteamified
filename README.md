@@ -12,6 +12,7 @@ Shiori doesn't include or sell any games, and this repository holds no game cont
 - **Remote Library & LAN Browser:** Separate HTTPS WebDAV and LAN HTTP (`npx serve`, Python, nginx, Apache, Caddy, rclone) browser with subnet scanning, resumable Range downloads, cross-launch pause/resume in Downloads, streaming POSIX unpackers (`.zip`, `.7z`, `.rar`, `.iso`, `.mds`/`.mdf`, `.bin`/`.cue`), and save folder import (`Merge` / `Replace` with backups).
 - **External Wine Runner Bridge:** Installer staging and recursive `drive_c` scanning/import for Madeira and PlayPort.
 - **Display & Engine Upgrades:** `Fill + Fit UI` with sprite/menu reflow, display presets, interactive message-window offset/elongation/text-size settings, Metal upscalers, native smooth-scrolling Artemis backlog overlay, auto-continue from latest save, local game deletion/cleanup, and iOS Control Center BGM controls with cover art and Vorbis/Lua/custom (`bgm_titles.json`) track titles.
+
 ## Engines
 
 Shiori runs each game on a native runtime for its engine. Each engine is its own repository and Swift package:
@@ -76,23 +77,29 @@ xcodegen generate --spec project.local.yml
 
 ### Building on Windows (WSL2 + xtool)
 
-Shiori can be built into an unsigned `.ipa` (for LiveContainer) on Windows without a Mac or Apple Developer account:
+Shiori can be built into an unsigned arm64 `.ipa` (for LiveContainer) from WSL2 Ubuntu without a Mac or Apple Developer account using `Scripts/wsl/build-shiori` (which calls `Scripts/wsl/shiori-xtool-shims.py`):
 
 1. **Toolchain in WSL2 (Ubuntu):**
    - Swift `6.4.4` via `swiftly` (`~/.local/share/swiftly/env.sh`)
    - `xtool 2.0.0-beta.2` (`~/.local/bin/xtool`) with the offline Darwin SDK installed via `xtool sdk install` (no Apple auth required)
-   - Linux `xcodegen` (`~/.local/bin/xcodegen`)
-2. **Prebuilt vendor bundle (no macOS runner):**
-   - Run `.github/workflows/export-vendor-ubuntu.yml` to export cached `Vendor/` xcframeworks and compiled `Assets.car` / `AppIcon60x60@2x.png` / `AppIcon76x76@2x~ipad.png`, then place them under `~/.local/share/shiori-vendor/`.
-3. **Staging & build:**
-   - Sync the Windows checkouts (`shiori-desteamified` and `ArtemisKit`) to fast ext4 staging dirs (`~/shiori-build/src`, `~/shiori-build/ArtemisKit`) using `build-shiori` + `shiori-xtool-shims.py` (never edit inside `~/shiori-build/`, which `rsync --delete` overwrites).
-   - Build from WSL2 bash:
+   - Linux `xcodegen` (`~/.local/bin/xcodegen`), `python3` with `PyYAML`, `rsync`, `zip`, `unzip`, `file`
+2. **Import prebuilt frameworks once:**
+   - `.github/workflows/export-vendor-ubuntu.yml` exports the cached `Vendor/` xcframeworks only (`Shiori-Vendor-Only` / `shiori-vendor.tar.gz`). An optional `assets/` folder (`Assets.car`, `AppIcon60x60@2x.png`, `AppIcon76x76@2x~ipad.png`) can be included inside the archive; if absent, `build-shiori` warns and skips copying it.
+   - Import the `.zip` or `.tar.gz` archive once (validates `ShioriFFmpeg`, `ShioriVPX`, `ShioriKrkr`, `ShioriSiglus`, `RenPy7`, and `RenPy8` into `SHIORI_VENDOR_STORE`, default `~/.local/share/shiori-vendor`):
      ```sh
-     build-shiori --local-artemis
+     ./Scripts/wsl/build-shiori --import-vendor <path-to-archive>
      ```
-   - Output is written as an unsigned `Shiori-unsigned.ipa` ready to import into LiveContainer.
+3. **Build:**
+   - `build-shiori` syncs sources to ext4 (`SHIORI_BUILD_ROOT`, default `~/shiori-build`) via `rsync --delete`, runs `shiori-xtool-shims.py` (stubs `GeneratedAssetSymbols` and adds `= nil` on optional `@Entry` properties), strips `ShioriTV` / asset catalog / signing into `project-xtool.yml`, builds via `xtool`, and packs `Shiori-unsigned.ipa` uncompressed with `Info.plist` and the `Shiori` executable last for efficient delta sync.
+   - Edit the source checkout directly, never `~/shiori-build/` (overwritten on each run).
+   - Common invocation with a sibling `ArtemisKit` checkout:
+     ```sh
+     ./Scripts/wsl/build-shiori --local-artemis
+     ```
+   - Flags: `--import-vendor <path>`, `--local-artemis`, `--src <dir>`, `--artemis <dir>`, `--out <path>`, `--debug`, `--release`, `--clean`, `-h` / `--help`.
+   - Env overrides: `SHIORI_SRC`, `SHIORI_ARTEMIS`, `SHIORI_VENDOR_STORE`, `SHIORI_BUILD_ROOT`, `SHIORI_OUT_IPA`.
 4. **Standalone iOS C `.dylib` helpers:**
-   - Avoid invoking `~/.local/share/swiftly/bin/clang` with `-B` on the same directory (triggers circular swiftly proxy invocation), and avoid swiftly's bundled Linux-only `ld64.lld`. Compile `.o` with `~/.local/share/swiftly/toolchains/6.4.4/usr/bin/clang` and link with `xtool`'s iOS-capable linker under `~/.config/xtool`.
+   - Do not invoke `~/.local/share/swiftly/bin/clang` with `-B` on the same directory (triggers circular swiftly proxy invocation), and do not use swiftly's Linux-only `ld64.lld`. Compile `.o` with `~/.local/share/swiftly/toolchains/6.4.4/usr/bin/clang` and link with `xtool`'s iOS-capable linker under `~/.config/xtool`.
 5. **CI push order:**
    - When triggering `.github/workflows/main.yml`, push `ArtemisKit` first (`project.yml` tracks `main`), then `shiori-desteamified`.
 ## Licence
