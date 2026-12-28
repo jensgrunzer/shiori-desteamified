@@ -84,7 +84,8 @@ Shiori can be built into an unsigned arm64 `.ipa` (for LiveContainer) from WSL2 
    - `xtool 2.0.0-beta.2` (`~/.local/bin/xtool`) with the offline Darwin SDK installed via `xtool sdk install` (no Apple auth required)
    - Linux `xcodegen` (`~/.local/bin/xcodegen`), `python3` with `PyYAML`, `rsync`, `zip`, `unzip`, `file`
 2. **Import prebuilt frameworks once:**
-   - `.github/workflows/export-vendor-ubuntu.yml` exports the cached `Vendor/` xcframeworks only (`Shiori-Vendor-Only` / `shiori-vendor.tar.gz`). An optional `assets/` folder (`Assets.car`, `AppIcon60x60@2x.png`, `AppIcon76x76@2x~ipad.png`, e.g. extracted from a prior macOS/GitHub Actions `.ipa`) can be included inside the archive; if absent, `build-shiori` warns and skips copying it.
+   - `.github/workflows/main.yml` with `export_vendor: true` builds (or restores from cache) `Vendor/` plus `assets/` (`Assets.car`, `AppIcon*.png`) and uploads `Shiori-Vendor-And-Assets`.
+   - `.github/workflows/export-vendor-ubuntu.yml` exports `Vendor/` only (`Shiori-Vendor-Only` / `shiori-vendor.tar.gz`) on `ubuntu-latest`, **requiring** the frameworks to already sit in the GitHub Actions cache from a prior `main.yml` run with the matching `cache_salt` (`v1` by default). An optional `assets/` folder (`Assets.car`, `AppIcon60x60@2x.png`, `AppIcon76x76@2x~ipad.png`, e.g. extracted from a prior `.ipa`) can be included in the archive; if absent, `build-shiori` warns and skips copying it.
    - Import the `.zip` or `.tar.gz` archive once (validates `ShioriFFmpeg`, `ShioriVPX`, `ShioriKrkr`, `ShioriSiglus`, `RenPy7`, and `RenPy8` into `SHIORI_VENDOR_STORE`, default `~/.local/share/shiori-vendor`):
      ```sh
      ./Scripts/wsl/build-shiori --import-vendor <path-to-archive>

@@ -165,7 +165,9 @@ final class ArtemisAudio {
             musicDuration = 0
             musicPausedElapsed = 0
             #if os(iOS)
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            let center = MPNowPlayingInfoCenter.default()
+            center.nowPlayingInfo = nil
+            center.playbackState = .stopped
             #endif
         case "sfade":
             fade(music, to: Float((gain ?? 1000) / 1000), ms: tag.number("time"), key: "music")
@@ -472,23 +474,33 @@ final class ArtemisAudio {
 
     #if os(iOS)
     private func pauseMusicByUser() {
-        guard !musicPausedByUser else { return }
-        musicPausedElapsed = currentMusicElapsed()
+        if !musicPausedByUser {
+            musicPausedElapsed = currentMusicElapsed()
+        }
         musicPausedByUser = true
         music?.node.pause()
         updateNowPlayingInfo()
     }
 
     private func resumeMusicByUser() {
-        guard musicPausedByUser else { return }
+        let wasPaused = musicPausedByUser
         musicPausedByUser = false
-        musicStartedAt = CACurrentMediaTime() - musicPausedElapsed
-        music?.node.play()
+        if wasPaused {
+            musicStartedAt = CACurrentMediaTime() - musicPausedElapsed
+        }
+        if let music {
+            if !output.engine.isRunning {
+                try? output.engine.start()
+            }
+            music.node.play()
+        }
+        apply()
         updateNowPlayingInfo()
     }
 
     private func configureRemoteCommandsIfNeeded() {
         guard remoteTargets.isEmpty else { return }
+        UIApplication.shared.beginReceivingRemoteControlEvents()
         let center = MPRemoteCommandCenter.shared()
         center.nextTrackCommand.isEnabled = false
         center.previousTrackCommand.isEnabled = false
@@ -505,17 +517,33 @@ final class ArtemisAudio {
         owner: ArtemisAudio
     ) -> [(command: MPRemoteCommand, target: Any)] {
         let playTarget = center.playCommand.addTarget { [weak owner] _ in
-            Task { @MainActor in owner?.resumeMusicByUser() }
+            guard let owner else { return .commandFailed }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { owner.resumeMusicByUser() }
+            } else {
+                Task { @MainActor in owner.resumeMusicByUser() }
+            }
             return .success
         }
         let pauseTarget = center.pauseCommand.addTarget { [weak owner] _ in
-            Task { @MainActor in owner?.pauseMusicByUser() }
+            guard let owner else { return .commandFailed }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { owner.pauseMusicByUser() }
+            } else {
+                Task { @MainActor in owner.pauseMusicByUser() }
+            }
             return .success
         }
         let toggleTarget = center.togglePlayPauseCommand.addTarget { [weak owner] _ in
-            Task { @MainActor in
-                guard let owner else { return }
-                if owner.musicPausedByUser { owner.resumeMusicByUser() } else { owner.pauseMusicByUser() }
+            guard let owner else { return .commandFailed }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    if owner.musicPausedByUser { owner.resumeMusicByUser() } else { owner.pauseMusicByUser() }
+                }
+            } else {
+                Task { @MainActor in
+                    if owner.musicPausedByUser { owner.resumeMusicByUser() } else { owner.pauseMusicByUser() }
+                }
             }
             return .success
         }
@@ -527,8 +555,10 @@ final class ArtemisAudio {
     }
 
     private func updateNowPlayingInfo() {
+        let center = MPNowPlayingInfoCenter.default()
         guard let file = currentMusicFile else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            center.nowPlayingInfo = nil
+            center.playbackState = .stopped
             return
         }
         var info: [String: Any] = [
@@ -544,7 +574,8 @@ final class ArtemisAudio {
         if musicDuration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = musicDuration
         }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        center.nowPlayingInfo = info
+        center.playbackState = musicPausedByUser ? .paused : .playing
     }
 
     private func teardownNowPlaying() {
@@ -552,7 +583,10 @@ final class ArtemisAudio {
             entry.command.removeTarget(entry.target)
         }
         remoteTargets.removeAll()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = nil
+        center.playbackState = .stopped
+        UIApplication.shared.endReceivingRemoteControlEvents()
     }
     #endif
 }
