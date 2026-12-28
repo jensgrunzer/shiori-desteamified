@@ -32,6 +32,8 @@ final class ArtemisAudio {
 
     private var music: Channel?
     private var effects: [String: Channel] = [:]
+    private var fadingOutEffects: [String: [Channel]] = [:]
+    private var voiceEffectIDs: Set<String> = []
     private var currentMusicFile: String?
     private var musicPausedByUser = false
     private var musicDuration: Double = 0
@@ -193,7 +195,8 @@ final class ArtemisAudio {
             fade(music, to: Float((pan ?? 0) / 1000), ms: tag.number("time"), key: "music.pan", pan: true)
         case "seplay", "voice", "sefadein":
             let id = tag["id"] ?? "0"
-            let deferThis = isVoiceDeferred && isVoiceTag(tag, id: id)
+            let isVoice = isVoiceTag(tag, id: id)
+            let deferThis = isVoiceDeferred && isVoice
             if isVoiceDeferred && bootAudioLogs < 12 {
                 bootAudioLogs += 1
                 onBootAudio?("[AudioBoot] tag=\(tag.name) id=\(id) file=\(tag["file"] ?? "") deferred=\(deferThis)")
@@ -204,13 +207,36 @@ final class ArtemisAudio {
                 }
                 return
             }
+            if isVoice {
+                let otherActive = voiceEffectIDs.filter { otherID in
+                    guard otherID != id, let ch = effects[otherID] else { return false }
+                    return ch.node.isPlaying && !ch.finished
+                }.sorted()
+                if !otherActive.isEmpty {
+                    onNowPlayingLog?("[VoiceOverlap] new id=\(id) file=\(tag["file"] ?? "") active=\(otherActive)")
+                }
+            }
+            stopFadingOut(id: id)
             stop(effects[id], fadeMs: 0)
-            effects[id] = play(tag["file"], loop: tag["loop"] == "1", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, data: data)
+            if let ch = play(tag["file"], loop: tag["loop"] == "1", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, data: data) {
+                effects[id] = ch
+                if isVoice { voiceEffectIDs.insert(id) } else { voiceEffectIDs.remove(id) }
+            } else {
+                effects[id] = nil
+                voiceEffectIDs.remove(id)
+            }
         case "sestop", "vstop", "sefadeout":
-            let id = tag["id"] ?? "0"
-            deferredVoices.removeValue(forKey: id)
-            stop(effects[id], fadeMs: tag.number("time"))
-            effects[id] = nil
+            let fadeMs = tag.number("time")
+            if tag.name == "vstop", tag["id"] == nil {
+                for vid in Array(voiceEffectIDs) {
+                    deferredVoices.removeValue(forKey: vid)
+                    stopEffect(id: vid, fadeMs: fadeMs)
+                }
+            } else {
+                let id = tag["id"] ?? "0"
+                deferredVoices.removeValue(forKey: id)
+                stopEffect(id: id, fadeMs: fadeMs)
+            }
         case "sefade":
             let id = tag["id"] ?? "0"
             fade(effects[id], to: Float((gain ?? 1000) / 1000), ms: tag.number("time"), key: "se." + id)
@@ -276,6 +302,11 @@ final class ArtemisAudio {
         deferredVoices.removeAll()
         for channel in effects.values { stop(channel, fadeMs: 0) }
         effects.removeAll()
+        for list in fadingOutEffects.values {
+            for channel in list { remove(channel) }
+        }
+        fadingOutEffects.removeAll()
+        voiceEffectIDs.removeAll()
         output.engine.stop()
     }
 
@@ -403,8 +434,37 @@ final class ArtemisAudio {
         }
     }
 
+    private func stopEffect(id: String, fadeMs: Double) {
+        if fadeMs <= 0 {
+            stopFadingOut(id: id)
+            if let ch = effects.removeValue(forKey: id) {
+                remove(ch)
+            }
+            voiceEffectIDs.remove(id)
+            return
+        }
+        if let ch = effects.removeValue(forKey: id) {
+            fadingOutEffects[id, default: []].append(ch)
+            stop(ch, fadeMs: fadeMs)
+        }
+        voiceEffectIDs.remove(id)
+    }
+
+    private func stopFadingOut(id: String) {
+        guard let list = fadingOutEffects.removeValue(forKey: id) else { return }
+        for ch in list { remove(ch) }
+    }
+
     private func remove(_ channel: Channel) {
         fades = fades.filter { $0.value.channel !== channel }
+        for (id, list) in fadingOutEffects {
+            let remaining = list.filter { $0 !== channel }
+            if remaining.isEmpty {
+                fadingOutEffects.removeValue(forKey: id)
+            } else if remaining.count != list.count {
+                fadingOutEffects[id] = remaining
+            }
+        }
         output.detach(channel.node)
     }
 
