@@ -35,14 +35,18 @@ final class ArtemisAudio {
     private var currentMusicFile: String?
     private var musicPausedByUser = false
     private var musicDuration: Double = 0
+    private var musicADuration: Double = 0
     private var musicStartedAt: CFTimeInterval = 0
     private var musicPausedElapsed: Double = 0
     private var musicLoops = true
+    private var musicMainBuffer: AVAudioPCMBuffer?
+    private var musicLoopBuffer: AVAudioPCMBuffer?
     private var currentMusicTitle: String?
     private var currentMusicArtist: String?
     private var nowPlayingGameTitle = "Shiori"
     private var customMusicTitles: [String: String] = [:]
     var resolveMusicTitle: ((String) -> String?)?
+    var onNowPlayingLog: ((String) -> Void)?
     #if os(iOS)
     private var nowPlayingArtwork: MPMediaItemArtwork?
     private var remoteTargets: [(command: MPRemoteCommand, target: Any)] = []
@@ -173,6 +177,9 @@ final class ArtemisAudio {
             currentMusicFile = nil
             currentMusicTitle = nil
             currentMusicArtist = nil
+            musicMainBuffer = nil
+            musicLoopBuffer = nil
+            musicADuration = 0
             musicDuration = 0
             musicPausedElapsed = 0
             #if os(iOS)
@@ -257,6 +264,9 @@ final class ArtemisAudio {
         currentMusicFile = nil
         currentMusicTitle = nil
         currentMusicArtist = nil
+        musicMainBuffer = nil
+        musicLoopBuffer = nil
+        musicADuration = 0
         musicPausedByUser = false
         musicDuration = 0
         musicPausedElapsed = 0
@@ -314,9 +324,11 @@ final class ArtemisAudio {
         let channel = Channel(node: node, gain: fadeIn > 0 ? 0 : Float(gain / 1000), pan: Float(pan / 1000))
         node.pan = channel.pan
         let shouldStartEngine = !(isMusic && musicPausedByUser && !hasActiveNonMusicAudio())
+        var resolvedLoopPart: AVAudioPCMBuffer?
         // A-B repeat: "<name>_a" plays once, then "<name>_b" loops (when it exists).
         if loop, file.hasSuffix("_a"), let loopPart = self.buffer(String(file.dropLast(2)) + "_b", data: data)?.buffer,
            loopPart.format == buffer.format {
+            resolvedLoopPart = loopPart
             output.attach(node, format: buffer.format, resume: .loop(loopPart), start: shouldStartEngine)
             node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
             node.scheduleBuffer(loopPart, at: nil, options: [.loops], completionHandler: nil)
@@ -343,13 +355,17 @@ final class ArtemisAudio {
             currentMusicTitle = customOrTag ?? Self.displayTitle(forMusicPath: file)
             currentMusicArtist = meta?.artist
             musicLoops = loop
-            musicDuration = Double(buffer.frameLength) / max(1.0, buffer.format.sampleRate)
+            musicMainBuffer = buffer
+            musicLoopBuffer = resolvedLoopPart
+            musicADuration = Double(buffer.frameLength) / max(1.0, buffer.format.sampleRate)
+            musicDuration = resolvedLoopPart.map { Double($0.frameLength) / max(1.0, $0.format.sampleRate) } ?? musicADuration
             musicStartedAt = CACurrentMediaTime()
             musicPausedElapsed = 0
             if !musicPausedByUser {
                 output.ensureRunning()
                 node.play()
             }
+            onNowPlayingLog?("[NowPlaying] play file=\(file) paused=\(musicPausedByUser) engine=\(output.engine.isRunning)")
             #if os(iOS)
             let expectedFile = file
             let needsLuaTitle = (customOrTag == nil)
@@ -431,10 +447,11 @@ final class ArtemisAudio {
         }
         if musicPausedByUser {
             if let music, music.node.isPlaying {
-                music.node.pause()
+                music.node.stop()
             }
             if output.engine.isRunning && !hasActiveNonMusicAudio() {
-                output.pauseEngine()
+                output.stopEngine()
+                onNowPlayingLog?("[NowPlaying] tick stopped engine after non-music finished (engine=\(output.engine.isRunning))")
             }
         }
         apply()
@@ -447,12 +464,77 @@ final class ArtemisAudio {
         return fades.values.contains(where: { $0.channel.node !== musicNode })
     }
 
+    private func rawMusicElapsed() -> Double {
+        musicPausedByUser ? musicPausedElapsed : max(0, CACurrentMediaTime() - musicStartedAt)
+    }
+
     private func currentMusicElapsed() -> Double {
-        let raw = musicPausedByUser ? musicPausedElapsed : max(0, CACurrentMediaTime() - musicStartedAt)
+        let raw = rawMusicElapsed()
+        if let _ = musicLoopBuffer {
+            if raw < musicADuration { return raw }
+            return musicDuration > 0 ? (raw - musicADuration).truncatingRemainder(dividingBy: musicDuration) : 0
+        }
         if musicLoops, musicDuration > 0 {
             return raw.truncatingRemainder(dividingBy: musicDuration)
         }
         return musicDuration > 0 ? min(raw, musicDuration) : raw
+    }
+
+    private static func sliceBuffer(_ src: AVAudioPCMBuffer, from startFrame: AVAudioFramePosition) -> AVAudioPCMBuffer? {
+        let total = AVAudioFramePosition(src.frameLength)
+        guard startFrame > 0, startFrame < total else { return startFrame <= 0 ? src : nil }
+        let rem = AVAudioFrameCount(total - startFrame)
+        guard let dst = AVAudioPCMBuffer(pcmFormat: src.format, frameCapacity: rem) else { return nil }
+        dst.frameLength = rem
+        let channels = Int(src.format.channelCount)
+        if let sData = src.floatChannelData, let dData = dst.floatChannelData {
+            let offset = Int(startFrame)
+            let byteCount = Int(rem) * MemoryLayout<Float>.size
+            for ch in 0 ..< channels {
+                memcpy(dData[ch], sData[ch].advanced(by: offset), byteCount)
+            }
+        }
+        return dst
+    }
+
+    private func rescheduleMusic(_ channel: Channel, fromRawElapsed raw: Double) {
+        guard let main = musicMainBuffer else { return }
+        channel.node.stop()
+        if let loopPart = musicLoopBuffer {
+            if raw < musicADuration {
+                let startFrame = AVAudioFramePosition(raw * main.format.sampleRate)
+                if let tail = Self.sliceBuffer(main, from: startFrame) {
+                    channel.node.scheduleBuffer(tail, at: nil, options: [], completionHandler: nil)
+                }
+                channel.node.scheduleBuffer(loopPart, at: nil, options: [.loops], completionHandler: nil)
+            } else {
+                let loopElapsed = musicDuration > 0 ? (raw - musicADuration).truncatingRemainder(dividingBy: musicDuration) : 0
+                let startFrame = AVAudioFramePosition(loopElapsed * loopPart.format.sampleRate)
+                if startFrame > 0, let tail = Self.sliceBuffer(loopPart, from: startFrame) {
+                    channel.node.scheduleBuffer(tail, at: nil, options: [], completionHandler: nil)
+                }
+                channel.node.scheduleBuffer(loopPart, at: nil, options: [.loops], completionHandler: nil)
+            }
+        } else if musicLoops {
+            let loopElapsed = musicDuration > 0 ? raw.truncatingRemainder(dividingBy: musicDuration) : 0
+            let startFrame = AVAudioFramePosition(loopElapsed * main.format.sampleRate)
+            if startFrame > 0, let tail = Self.sliceBuffer(main, from: startFrame) {
+                channel.node.scheduleBuffer(tail, at: nil, options: [], completionHandler: nil)
+            }
+            channel.node.scheduleBuffer(main, at: nil, options: [.loops], completionHandler: nil)
+        } else {
+            let startFrame = AVAudioFramePosition(raw * main.format.sampleRate)
+            if let tail = Self.sliceBuffer(main, from: startFrame) {
+                let key = ObjectIdentifier(channel)
+                let restart = output.restarts
+                channel.node.scheduleBuffer(tail, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, self.output.restarts == restart else { return }
+                        self.markFinished(key)
+                    }
+                }
+            }
+        }
     }
 
     private static func musicStem(for path: String) -> String {
@@ -496,19 +578,21 @@ final class ArtemisAudio {
     #endif
 
     #if os(iOS)
-    private func pauseMusicByUser() {
+    private func pauseMusicByUser(source: String = "cmd") {
         if !musicPausedByUser {
-            musicPausedElapsed = currentMusicElapsed()
+            musicPausedElapsed = rawMusicElapsed()
         }
         musicPausedByUser = true
-        music?.node.pause()
-        if !hasActiveNonMusicAudio() {
-            output.pauseEngine()
+        music?.node.stop()
+        let nonMusic = hasActiveNonMusicAudio()
+        if !nonMusic {
+            output.stopEngine()
         }
         updateNowPlayingInfo()
+        onNowPlayingLog?("[NowPlaying] \(source)->pause nonMusic=\(nonMusic) effects=\(effects.keys.sorted()) engineRunning=\(output.engine.isRunning)")
     }
 
-    private func resumeMusicByUser() {
+    private func resumeMusicByUser(source: String = "cmd") {
         let wasPaused = musicPausedByUser
         musicPausedByUser = false
         if wasPaused {
@@ -516,10 +600,14 @@ final class ArtemisAudio {
         }
         if let music {
             output.ensureRunning()
+            if !music.node.isPlaying {
+                rescheduleMusic(music, fromRawElapsed: musicPausedElapsed)
+            }
             music.node.play()
         }
         apply()
         updateNowPlayingInfo()
+        onNowPlayingLog?("[NowPlaying] \(source)->resume musicPlaying=\(music?.node.isPlaying ?? false) engineRunning=\(output.engine.isRunning)")
     }
 
     private func configureRemoteCommandsIfNeeded() {
@@ -543,18 +631,18 @@ final class ArtemisAudio {
         let playTarget = center.playCommand.addTarget { [weak owner] _ in
             guard let owner else { return .commandFailed }
             if Thread.isMainThread {
-                MainActor.assumeIsolated { owner.resumeMusicByUser() }
+                MainActor.assumeIsolated { owner.resumeMusicByUser(source: "playCmd") }
             } else {
-                Task { @MainActor in owner.resumeMusicByUser() }
+                Task { @MainActor in owner.resumeMusicByUser(source: "playCmd") }
             }
             return .success
         }
         let pauseTarget = center.pauseCommand.addTarget { [weak owner] _ in
             guard let owner else { return .commandFailed }
             if Thread.isMainThread {
-                MainActor.assumeIsolated { owner.pauseMusicByUser() }
+                MainActor.assumeIsolated { owner.pauseMusicByUser(source: "pauseCmd") }
             } else {
-                Task { @MainActor in owner.pauseMusicByUser() }
+                Task { @MainActor in owner.pauseMusicByUser(source: "pauseCmd") }
             }
             return .success
         }
@@ -562,11 +650,11 @@ final class ArtemisAudio {
             guard let owner else { return .commandFailed }
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
-                    if owner.musicPausedByUser { owner.resumeMusicByUser() } else { owner.pauseMusicByUser() }
+                    if owner.musicPausedByUser { owner.resumeMusicByUser(source: "toggleCmd") } else { owner.pauseMusicByUser(source: "toggleCmd") }
                 }
             } else {
                 Task { @MainActor in
-                    if owner.musicPausedByUser { owner.resumeMusicByUser() } else { owner.pauseMusicByUser() }
+                    if owner.musicPausedByUser { owner.resumeMusicByUser(source: "toggleCmd") } else { owner.pauseMusicByUser(source: "toggleCmd") }
                 }
             }
             return .success

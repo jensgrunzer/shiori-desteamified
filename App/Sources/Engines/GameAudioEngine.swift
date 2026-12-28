@@ -86,9 +86,9 @@ final class GameAudioEngine {
         if start { startIfNeeded() }
     }
 
-    func pauseEngine() {
+    func stopEngine() {
         guard !closed, engine.isRunning else { return }
-        engine.pause()
+        engine.stop()
     }
 
     func ensureRunning() {

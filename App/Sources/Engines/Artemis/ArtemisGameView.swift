@@ -212,6 +212,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             audio.loadCustomMusicTitles(from: gameFolder)
             audio.setNowPlayingMetadata(gameTitle: resolvedTitle, artwork: coverImage)
             audio.resolveMusicTitle = { [weak player] file in player?.musicTitle(forFile: file) }
+            audio.onNowPlayingLog = { [weak player] msg in player?.log(msg) }
             #endif
             #if DEBUG
             // `-ShioriArtemisTrace YES` logs every wait the script stops at.
