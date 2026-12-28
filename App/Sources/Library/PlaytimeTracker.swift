@@ -82,9 +82,9 @@ final class PlaytimeTracker {
     /// App ID -> cumulative total seconds (all devices when known, else this device's mirror).
     private(set) var totalSeconds: [UInt32: Int64] = [:]
 
-    @ObservationIgnored private let clock = ContinuousClock()
     @ObservationIgnored private var active: ActiveSession?
     @ObservationIgnored private var flushTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
 
     private static let flushInterval: Duration = .seconds(60)
     private static let deviceIDKey = "playtime.deviceID"
@@ -96,7 +96,39 @@ final class PlaytimeTracker {
         let engine: String?
         let steamAppID: UInt32?
         let vndbID: String?
-        var segmentStart: ContinuousClock.Instant?
+        /// Uses `ProcessInfo.processInfo.systemUptime` (freezes while device sleeps).
+        var segmentStartUptime: TimeInterval?
+    }
+
+    private static var isAppCurrentlyActive: Bool {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
+        #else
+        UIApplication.shared.applicationState == .active
+        #endif
+    }
+
+    init() {
+        let center = NotificationCenter.default
+        var pauseNames: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+        ]
+        #if os(iOS)
+        pauseNames.append(UIApplication.protectedDataWillBecomeUnavailableNotification)
+        #endif
+        for name in pauseNames {
+            lifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.pauseAndFlush() }
+            })
+        }
+        lifecycleObservers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resumeIfActive() }
+        })
+    }
+
+    deinit {
+        for observer in lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
     }
 
     private static var deviceID: String {
@@ -145,9 +177,10 @@ final class PlaytimeTracker {
         isAppActive: Bool
     ) {
         guard appID != 0, !Self.isScreenshotLibrary else { return }
+        let activeNow = isAppActive && Self.isAppCurrentlyActive
         if let current = active {
             if current.appID == appID {
-                if isAppActive, current.segmentStart == nil { resume(activeGameID: appID) }
+                if activeNow, current.segmentStartUptime == nil { resume(activeGameID: appID) }
                 return
             }
             end(appID: current.appID)
@@ -160,24 +193,30 @@ final class PlaytimeTracker {
             engine: engine,
             steamAppID: steamAppID,
             vndbID: vndbID,
-            segmentStart: isAppActive ? clock.now : nil
+            segmentStartUptime: activeNow ? ProcessInfo.processInfo.systemUptime : nil
         )
-        if isAppActive { startPeriodicFlush() }
+        if activeNow { startPeriodicFlush() }
     }
 
     func resume(activeGameID: UInt32?) {
-        guard var session = active, activeGameID == session.appID, !Self.isScreenshotLibrary else { return }
-        if session.segmentStart == nil {
-            session.segmentStart = clock.now
+        guard Self.isAppCurrentlyActive,
+              var session = active, activeGameID == session.appID, !Self.isScreenshotLibrary else { return }
+        if session.segmentStartUptime == nil {
+            session.segmentStartUptime = ProcessInfo.processInfo.systemUptime
             active = session
             startPeriodicFlush()
         }
     }
 
+    private func resumeIfActive() {
+        guard let session = active else { return }
+        resume(activeGameID: session.appID)
+    }
+
     func pauseAndFlush() {
         flushTask?.cancel()
         flushTask = nil
-        guard active?.segmentStart != nil else { return }
+        guard active?.segmentStartUptime != nil else { return }
         flush(clearSegment: true, forceWrite: true)
     }
 
@@ -240,11 +279,17 @@ final class PlaytimeTracker {
     private func flush(clearSegment: Bool, forceWrite: Bool) {
         guard var session = active, !Self.isScreenshotLibrary else { return }
         let now = Date.now
+        let shouldClear = clearSegment || !Self.isAppCurrentlyActive
         var added = 0.0
-        if let start = session.segmentStart {
-            added = max(0, Self.durationSeconds(clock.now - start))
-            session.segmentStart = clearSegment ? nil : clock.now
+        if let start = session.segmentStartUptime {
+            let uptimeNow = ProcessInfo.processInfo.systemUptime
+            added = max(0, uptimeNow - start)
+            session.segmentStartUptime = shouldClear ? nil : uptimeNow
             active = session
+        }
+        if shouldClear, !clearSegment {
+            flushTask?.cancel()
+            flushTask = nil
         }
 
         let fm = FileManager.default
@@ -309,8 +354,4 @@ final class PlaytimeTracker {
         }
     }
 
-    private static func durationSeconds(_ duration: Duration) -> Double {
-        let c = duration.components
-        return Double(c.seconds) + Double(c.attoseconds) / 1e18
-    }
 }

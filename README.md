@@ -6,6 +6,12 @@ Shiori doesn't include or sell any games, and this repository holds no game cont
 
 [Join the TestFlight beta](https://testflight.apple.com/join/p6CHjMne) · [Website](https://ocramer.com/apps/shiori) · [Support](https://ocramer.com/apps/shiori/support) · [Privacy Policy](https://ocramer.com/apps/shiori/privacy) · [Compatibility](https://compat.ocramer.com) · [Patches](https://github.com/OWCramer/shiori-patches)
 
+## Fork additions
+
+- **Cloud Sync & Playtime:** Bidirectional save sync over Google Drive (`drive.file` + PKCE) or WebDAV alongside iCloud, optional `SHENC1` client-side AES-256-CBC + HMAC-SHA256 encryption (`.senc`), and foreground-only `shiori_playtime.json` tracking compatible with the Playnite companion extension.
+- **Remote Library & LAN Browser:** Separate HTTPS WebDAV and LAN HTTP (`npx serve`, Python, nginx, Apache, Caddy, rclone) browser with subnet scanning, resumable Range downloads, cross-launch pause/resume in Downloads, streaming POSIX unpackers (`.zip`, `.7z`, `.rar`, `.iso`, `.mds`/`.mdf`, `.bin`/`.cue`), and save folder import (`Merge` / `Replace` with backups).
+- **External Wine Runner Bridge:** Installer staging and recursive `drive_c` scanning/import for Madeira and PlayPort.
+- **Display & Engine Upgrades:** `Fill + Fit UI` with sprite/menu reflow, display presets, interactive message-window offset/elongation/text-size settings, Metal upscalers, native smooth-scrolling Artemis backlog overlay, auto-continue from latest save, local game deletion/cleanup, and iOS Control Center BGM controls with cover art and Vorbis/Lua/custom (`bgm_titles.json`) track titles.
 ## Engines
 
 Shiori runs each game on a native runtime for its engine. Each engine is its own repository and Swift package:
@@ -68,6 +74,27 @@ packages:
 xcodegen generate --spec project.local.yml
 ```
 
+### Building on Windows (WSL2 + xtool)
+
+Shiori can be built into an unsigned `.ipa` (for LiveContainer) on Windows without a Mac or Apple Developer account:
+
+1. **Toolchain in WSL2 (Ubuntu):**
+   - Swift `6.4.4` via `swiftly` (`~/.local/share/swiftly/env.sh`)
+   - `xtool 2.0.0-beta.2` (`~/.local/bin/xtool`) with the offline Darwin SDK installed via `xtool sdk install` (no Apple auth required)
+   - Linux `xcodegen` (`~/.local/bin/xcodegen`)
+2. **Prebuilt vendor bundle (no macOS runner):**
+   - Run `.github/workflows/export-vendor-ubuntu.yml` to export cached `Vendor/` xcframeworks and compiled `Assets.car` / `AppIcon60x60@2x.png` / `AppIcon76x76@2x~ipad.png`, then place them under `~/.local/share/shiori-vendor/`.
+3. **Staging & build:**
+   - Sync the Windows checkouts (`shiori-desteamified` and `ArtemisKit`) to fast ext4 staging dirs (`~/shiori-build/src`, `~/shiori-build/ArtemisKit`) using `build-shiori` + `shiori-xtool-shims.py` (never edit inside `~/shiori-build/`, which `rsync --delete` overwrites).
+   - Build from WSL2 bash:
+     ```sh
+     build-shiori --local-artemis
+     ```
+   - Output is written as an unsigned `Shiori-unsigned.ipa` ready to import into LiveContainer.
+4. **Standalone iOS C `.dylib` helpers:**
+   - Avoid invoking `~/.local/share/swiftly/bin/clang` with `-B` on the same directory (triggers circular swiftly proxy invocation), and avoid swiftly's bundled Linux-only `ld64.lld`. Compile `.o` with `~/.local/share/swiftly/toolchains/6.4.4/usr/bin/clang` and link with `xtool`'s iOS-capable linker under `~/.config/xtool`.
+5. **CI push order:**
+   - When triggering `.github/workflows/main.yml`, push `ArtemisKit` first (`project.yml` tracks `main`), then `shiori-desteamified`.
 ## Licence
 
 Shiori is free software under the [Mozilla Public License 2.0](LICENSE). Third-party components keep their own licences; the app shows their notices in Settings › About › Acknowledgements (`App/Resources/Acknowledgements`).

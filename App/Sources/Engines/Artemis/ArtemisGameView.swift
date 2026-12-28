@@ -22,6 +22,8 @@ private extension UIFont {
 final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, UIGestureRecognizerDelegate {
     private let gameFolder: URL
     private let autoLoadSave: String?
+    private let gameTitle: String?
+    private let coverImage: UIImage?
     private let onExit: () -> Void
     /// Lifts the launch cover; called once, after the first frame the display link draws.
     private var onFirstFrame: (() -> Void)?
@@ -59,9 +61,11 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var lastVideoRevision = -1
     let audio = ArtemisAudio()
 
-    init(gameFolder: URL, autoLoadSave: String? = nil, onFirstFrame: @escaping () -> Void = {}, onExit: @escaping () -> Void) {
+    init(gameFolder: URL, autoLoadSave: String? = nil, gameTitle: String? = nil, coverImage: UIImage? = nil, onFirstFrame: @escaping () -> Void = {}, onExit: @escaping () -> Void) {
         self.gameFolder = gameFolder
         self.autoLoadSave = autoLoadSave
+        self.gameTitle = gameTitle
+        self.coverImage = coverImage
         self.onFirstFrame = onFirstFrame
         self.onExit = onExit
         super.init(nibName: nil, bundle: nil)
@@ -203,6 +207,12 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
                 }
             }
             self.player = player
+            #if os(iOS)
+            let resolvedTitle = gameTitle.flatMap { $0.isEmpty ? nil : $0 } ?? Self.gameDisplayTitle(in: gameFolder)
+            audio.loadCustomMusicTitles(from: gameFolder)
+            audio.setNowPlayingMetadata(gameTitle: resolvedTitle, artwork: coverImage)
+            audio.resolveMusicTitle = { [weak player] file in player?.musicTitle(forFile: file) }
+            #endif
             #if DEBUG
             // `-ShioriArtemisTrace YES` logs every wait the script stops at.
             player.traceWaits = UserDefaults.standard.bool(forKey: "ShioriArtemisTrace")
@@ -586,6 +596,22 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         syncFitUI(player)
     }
 
+    #if os(iOS)
+    private static func gameDisplayTitle(in folder: URL) -> String {
+        let meta = folder.appendingPathComponent("game.json")
+        if let data = try? Data(contentsOf: meta),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let name = obj["name"] as? String, !name.isEmpty {
+            return name
+        }
+        let slug = folder.lastPathComponent
+        if let dash = slug.firstIndex(of: "-"), slug[..<dash].allSatisfy(\.isNumber) {
+            return slug[slug.index(after: dash)...].replacingOccurrences(of: "-", with: " ").capitalized
+        }
+        return slug
+    }
+    #endif
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         displayLink?.invalidate()
@@ -793,6 +819,9 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     // MARK: Input
 
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
+        #if os(iOS)
+        if smoothBacklogView != nil { return }
+        #endif
         if backlogView != nil { return }
         if let videoFinished {
             stopVideo()
@@ -831,6 +860,18 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
 
     private func stagePoint(_ recognizer: UIGestureRecognizer) -> CGPoint {
         stageLayer.convert(recognizer.location(in: view), from: view.layer)
+    }
+
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        #if os(iOS)
+        if let overlay = smoothBacklogView,
+           recognizer !== scrollRecognizer,
+           !backlogCloseRecognizers.contains(where: { $0 === recognizer }),
+           touch.view?.isDescendant(of: overlay) == true {
+            return false
+        }
+        #endif
+        return true
     }
 
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
@@ -920,7 +961,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         if player.isNativeBacklogOpen {
             if waitingForJumpDialog {
                 let elapsedJump = CFAbsoluteTimeGetCurrent() - jumpRequestedAt
-                let inDialog = player.interpreter.evalLuaString("return (btn and btn.name == 'dlg') and '1' or '0'") == "1"
+                let inDialog = player.interpreter.evalLuaString("local d1 = flg and flg.dlg and (type(flg.dlg) ~= 'table' or next(flg.dlg) ~= nil); local d2 = flg and flg.dlg2 and (type(flg.dlg2) ~= 'table' or next(flg.dlg2) ~= nil); return ((btn and btn.name == 'dlg') or d1 or d2) and '1' or '0'") == "1"
                 if !inDialog && elapsedJump > 0.25 {
                     // User cancelled the jump dialog; reopen our smooth backlog instead of old chrome.
                     waitingForJumpDialog = false
@@ -944,14 +985,18 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
                     textScale: matchedScale,
                     onClose: { [weak self] in self?.dismissSmoothBacklogAndCloseGame() },
                     onJump: { [weak self] index in
-                        guard let self else { return }
+                        guard let self, !self.waitingForJumpDialog, let player = self.player else { return }
+                        player.log("[BacklogJump] UI onJump idx=\(index) wait=\(player.wait)")
                         // Keep 500.z (original discrete backlog) hidden behind the jump confirmation dialog.
                         self.waitingForJumpDialog = true
                         self.jumpRequestedAt = CFAbsoluteTimeGetCurrent()
+                        guard player.jumpToBacklogEntry(index: index) else {
+                            self.waitingForJumpDialog = false
+                            return
+                        }
                         self.dismissedBacklogForDialog = true
                         self.removeSmoothBacklog(animated: false)
-                        self.player?.jumpToBacklogEntry(index: index)
-                        self.player?.stage.present(transition: nil)
+                        player.stage.present(transition: nil)
                         self.needsStage = true
                     }
                 )
@@ -973,6 +1018,13 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             }
         } else {
             dismissedBacklogForDialog = false
+            if waitingForJumpDialog {
+                let elapsedJump = CFAbsoluteTimeGetCurrent() - jumpRequestedAt
+                let inDialog = player.interpreter.evalLuaString("local d1 = flg and flg.dlg and (type(flg.dlg) ~= 'table' or next(flg.dlg) ~= nil); local d2 = flg and flg.dlg2 and (type(flg.dlg2) ~= 'table' or next(flg.dlg2) ~= nil); return ((btn and btn.name == 'dlg') or d1 or d2) and '1' or '0'") == "1"
+                if !inDialog && elapsedJump > 0.25 {
+                    waitingForJumpDialog = false
+                }
+            }
             if smoothBacklogView != nil {
                 removeSmoothBacklog(animated: true)
             }
@@ -1316,11 +1368,13 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
 struct ArtemisGameView: UIViewControllerRepresentable {
     let gameFolder: URL
     var autoLoadSave: String? = nil
+    var gameTitle: String? = nil
+    var coverImage: UIImage? = nil
     var onFirstFrame: () -> Void = {}
     let onExit: () -> Void
 
     func makeUIViewController(context: Context) -> ArtemisGameViewController {
-        ArtemisGameViewController(gameFolder: gameFolder, autoLoadSave: autoLoadSave, onFirstFrame: onFirstFrame, onExit: onExit)
+        ArtemisGameViewController(gameFolder: gameFolder, autoLoadSave: autoLoadSave, gameTitle: gameTitle, coverImage: coverImage, onFirstFrame: onFirstFrame, onExit: onExit)
     }
 
     func updateUIViewController(_ controller: ArtemisGameViewController, context: Context) {}

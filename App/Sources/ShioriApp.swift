@@ -219,7 +219,7 @@ struct RootView: View {
                         steamAppID: steamAppID,
                         vndbID: vndb.vndbID(for: new),
                         gameFolder: folder,
-                        isAppActive: scenePhase == .active
+                        isAppActive: scenePhase == .active && UIApplication.shared.applicationState == .active
                     )
                     #if os(iOS)
                     PlayerReports.shared.started(appID: new, name: record.name, engine: record.engine?.engine ?? "",
@@ -254,7 +254,7 @@ struct RootView: View {
             }
             .fullScreenCover(item: $games.artemisSession) { session in
                 CoveredGame(art: session.cover) { firstFrame in
-                    ArtemisGameView(gameFolder: session.folder, autoLoadSave: session.autoLoadSave, onFirstFrame: firstFrame) { games.artemisSession = nil }
+                    ArtemisGameView(gameFolder: session.folder, autoLoadSave: session.autoLoadSave, gameTitle: session.cover.title, coverImage: session.cover.hero, onFirstFrame: firstFrame) { games.artemisSession = nil }
                         .ignoresSafeArea()
                 }
             }

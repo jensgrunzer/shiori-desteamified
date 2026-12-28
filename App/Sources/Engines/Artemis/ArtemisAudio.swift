@@ -4,6 +4,10 @@
 
 import ArtemisKit
 import AVFoundation
+#if os(iOS)
+import MediaPlayer
+import UIKit
+#endif
 
 /// Artemis sound: one music channel (`splay`/`sstop`/`sfade`/`sxfade`/`span`) and named
 /// effect/voice channels (`seplay`/`sestop`/`sefade`/`sepan`), with loops, A-B repeats,
@@ -28,6 +32,53 @@ final class ArtemisAudio {
 
     private var music: Channel?
     private var effects: [String: Channel] = [:]
+    private var currentMusicFile: String?
+    private var musicPausedByUser = false
+    private var musicDuration: Double = 0
+    private var musicStartedAt: CFTimeInterval = 0
+    private var musicPausedElapsed: Double = 0
+    private var musicLoops = true
+    private var currentMusicTitle: String?
+    private var currentMusicArtist: String?
+    private var nowPlayingGameTitle = "Shiori"
+    private var customMusicTitles: [String: String] = [:]
+    var resolveMusicTitle: ((String) -> String?)?
+    #if os(iOS)
+    private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var remoteTargets: [(command: MPRemoteCommand, target: Any)] = []
+
+    func setNowPlayingMetadata(gameTitle: String, artwork: UIImage?) {
+        let trimmed = gameTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { nowPlayingGameTitle = trimmed }
+        if let artwork {
+            nowPlayingArtwork = Self.makeSquareArtwork(from: artwork)
+        }
+        if currentMusicFile != nil { updateNowPlayingInfo() }
+    }
+    #endif
+
+    func setNowPlayingGameTitle(_ title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        nowPlayingGameTitle = trimmed
+        #if os(iOS)
+        if currentMusicFile != nil { updateNowPlayingInfo() }
+        #endif
+    }
+
+    func loadCustomMusicTitles(from gameFolder: URL) {
+        let url = gameFolder.appendingPathComponent("bgm_titles.json")
+        guard let data = try? Data(contentsOf: url),
+              let raw = try? JSONDecoder().decode([String: String].self, from: data) else { return }
+        var map: [String: String] = [:]
+        for (key, value) in raw {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let cleanKey = ((key.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
+            if !cleanKey.isEmpty { map[cleanKey] = trimmed }
+        }
+        customMusicTitles = map
+    }
     /// When true, voice lines are held until `releaseDeferredVoices()` runs after the
     /// first rendered frame lifts the launch cover. BGM keeps playing immediately.
     var isVoiceDeferred = false
@@ -100,14 +151,22 @@ final class ArtemisAudio {
         switch tag.name {
         case "splay", "sfadein":
             stop(music, fadeMs: 0)
-            music = play(tag["file"], loop: tag["loop"] != "0", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, data: data)
+            music = play(tag["file"], loop: tag["loop"] != "0", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, isMusic: true, data: data)
         case "sxfade":
             // The old music fades out while the new one fades in.
             stop(music, fadeMs: tag.number("time"))
-            music = play(tag["file"], loop: tag["loop"] != "0", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, data: data)
+            music = play(tag["file"], loop: tag["loop"] != "0", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, isMusic: true, data: data)
         case "sstop", "sfadeout":
             stop(music, fadeMs: tag.number("time"))
             music = nil
+            currentMusicFile = nil
+            currentMusicTitle = nil
+            currentMusicArtist = nil
+            musicDuration = 0
+            musicPausedElapsed = 0
+            #if os(iOS)
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            #endif
         case "sfade":
             fade(music, to: Float((gain ?? 1000) / 1000), ms: tag.number("time"), key: "music")
         case "span":
@@ -182,6 +241,15 @@ final class ArtemisAudio {
         stopStream()
         stop(music, fadeMs: 0)
         music = nil
+        currentMusicFile = nil
+        currentMusicTitle = nil
+        currentMusicArtist = nil
+        musicPausedByUser = false
+        musicDuration = 0
+        musicPausedElapsed = 0
+        #if os(iOS)
+        teardownNowPlaying()
+        #endif
         deferredVoices.removeAll()
         for channel in effects.values { stop(channel, fadeMs: 0) }
         effects.removeAll()
@@ -190,17 +258,20 @@ final class ArtemisAudio {
 
     // MARK: -
 
-    private func buffer(_ file: String, data: (String) -> Data?) -> AVAudioPCMBuffer? {
+    private func buffer(_ file: String, readMetadata: Bool = false, data: (String) -> Data?) -> (buffer: AVAudioPCMBuffer, meta: ArtemisAudioMetadata?)? {
         for candidate in [file, file + ".ogg", file + ".wav", file + ".m4a", file + ".mp3"] {
             guard let bytes = data(candidate) else { continue }
-            if let pcm = decodeOggVorbis(bytes) { return Self.buffer(from: pcm) }
+            if let pcm = decodeOggVorbis(bytes) {
+                let meta = readMetadata ? readOggVorbisMetadata(bytes) : nil
+                return Self.buffer(from: pcm).map { ($0, meta) }
+            }
             // Not Ogg: let AVFoundation read it from a temporary file.
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("artemis-sound." + ((candidate as NSString).pathExtension.isEmpty ? "wav" : (candidate as NSString).pathExtension))
             guard (try? bytes.write(to: url)) != nil, let audioFile = try? AVAudioFile(forReading: url),
                   let buffer = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: AVAudioFrameCount(audioFile.length))
             else { continue }
             try? audioFile.read(into: buffer)
-            return buffer
+            return (buffer, nil)
         }
         return nil
     }
@@ -222,13 +293,15 @@ final class ArtemisAudio {
         return buffer
     }
 
-    private func play(_ file: String?, loop: Bool, fadeIn: Double, gain: Double, pan: Double, data: (String) -> Data?) -> Channel? {
-        guard let file, !file.isEmpty, let buffer = buffer(file, data: data) else { return nil }
+    private func play(_ file: String?, loop: Bool, fadeIn: Double, gain: Double, pan: Double, isMusic: Bool = false, data: (String) -> Data?) -> Channel? {
+        guard let file, !file.isEmpty, let loaded = buffer(file, readMetadata: isMusic, data: data) else { return nil }
+        let buffer = loaded.buffer
+        let meta = loaded.meta
         let node = AVAudioPlayerNode()
         let channel = Channel(node: node, gain: fadeIn > 0 ? 0 : Float(gain / 1000), pan: Float(pan / 1000))
         node.pan = channel.pan
         // A-B repeat: "<name>_a" plays once, then "<name>_b" loops (when it exists).
-        if loop, file.hasSuffix("_a"), let loopPart = self.buffer(String(file.dropLast(2)) + "_b", data: data),
+        if loop, file.hasSuffix("_a"), let loopPart = self.buffer(String(file.dropLast(2)) + "_b", data: data)?.buffer,
            loopPart.format == buffer.format {
             output.attach(node, format: buffer.format, resume: .loop(loopPart))
             node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
@@ -249,7 +322,32 @@ final class ArtemisAudio {
                 }
             }
         }
-        node.play()
+        if isMusic {
+            currentMusicFile = file
+            let stem = Self.musicStem(for: file)
+            currentMusicTitle = customMusicTitles[stem.lowercased()]
+                ?? meta?.title
+                ?? resolveMusicTitle?(file)
+                ?? Self.displayTitle(forMusicPath: file)
+            currentMusicArtist = meta?.artist
+            musicLoops = loop
+            musicDuration = Double(buffer.frameLength) / max(1.0, buffer.format.sampleRate)
+            musicStartedAt = CACurrentMediaTime()
+            musicPausedElapsed = 0
+            #if os(iOS)
+            configureRemoteCommandsIfNeeded()
+            #endif
+            if musicPausedByUser {
+                node.pause()
+            } else {
+                node.play()
+            }
+            #if os(iOS)
+            updateNowPlayingInfo()
+            #endif
+        } else {
+            node.play()
+        }
         if fadeIn > 0 { fade(channel, to: Float(gain / 1000), ms: fadeIn, key: "in." + String(UInt(bitPattern: ObjectIdentifier(channel).hashValue))) }
         apply()
         return channel
@@ -314,6 +412,132 @@ final class ArtemisAudio {
                 fade.completion?()
             }
         }
+        if musicPausedByUser, let music, music.node.isPlaying {
+            music.node.pause()
+        }
         apply()
     }
+
+    private func currentMusicElapsed() -> Double {
+        let raw = musicPausedByUser ? musicPausedElapsed : max(0, CACurrentMediaTime() - musicStartedAt)
+        if musicLoops, musicDuration > 0 {
+            return raw.truncatingRemainder(dividingBy: musicDuration)
+        }
+        return musicDuration > 0 ? min(raw, musicDuration) : raw
+    }
+
+    private static func musicStem(for path: String) -> String {
+        let cleaned = path.replacingOccurrences(of: "\\", with: "/")
+        let last = (cleaned as NSString).lastPathComponent
+        var stem = (last as NSString).deletingPathExtension
+        if stem.hasSuffix("_a") || stem.hasSuffix("_b") { stem = String(stem.dropLast(2)) }
+        return stem
+    }
+
+    private static func displayTitle(forMusicPath path: String) -> String {
+        let stem = musicStem(for: path)
+        guard !stem.isEmpty else { return "Background Music" }
+        let lower = stem.lowercased()
+        if lower.hasPrefix("bgm"), lower.count > 3 {
+            let suffix = stem.dropFirst(3).trimmingCharacters(in: CharacterSet(charactersIn: "_- "))
+            if suffix.allSatisfy(\.isNumber) { return "BGM \(suffix)" }
+        }
+        return stem.replacingOccurrences(of: "_", with: " ")
+    }
+
+    #if os(iOS)
+    private static func makeSquareArtwork(from image: UIImage) -> MPMediaItemArtwork {
+        let side: CGFloat = 512
+        let size = CGSize(width: side, height: side)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            let iw = max(1, image.size.width), ih = max(1, image.size.height)
+            let scale = max(side / iw, side / ih)
+            let dw = iw * scale, dh = ih * scale
+            image.draw(in: CGRect(x: (side - dw) / 2, y: (side - dh) / 2, width: dw, height: dh))
+        }
+        return MPMediaItemArtwork(boundsSize: size) { _ in rendered }
+    }
+    #endif
+
+    #if os(iOS)
+    private func pauseMusicByUser() {
+        guard !musicPausedByUser else { return }
+        musicPausedElapsed = currentMusicElapsed()
+        musicPausedByUser = true
+        music?.node.pause()
+        updateNowPlayingInfo()
+    }
+
+    private func resumeMusicByUser() {
+        guard musicPausedByUser else { return }
+        musicPausedByUser = false
+        musicStartedAt = CACurrentMediaTime() - musicPausedElapsed
+        music?.node.play()
+        updateNowPlayingInfo()
+    }
+
+    private func configureRemoteCommandsIfNeeded() {
+        guard remoteTargets.isEmpty else { return }
+        let center = MPRemoteCommandCenter.shared()
+        center.nextTrackCommand.isEnabled = false
+        center.previousTrackCommand.isEnabled = false
+        center.changePlaybackPositionCommand.isEnabled = false
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+
+        let playTarget = center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.resumeMusicByUser() }
+            return .success
+        }
+        let pauseTarget = center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pauseMusicByUser() }
+            return .success
+        }
+        let toggleTarget = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.musicPausedByUser { self.resumeMusicByUser() } else { self.pauseMusicByUser() }
+            }
+            return .success
+        }
+        remoteTargets = [
+            (center.playCommand, playTarget),
+            (center.pauseCommand, pauseTarget),
+            (center.togglePlayPauseCommand, toggleTarget),
+        ]
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let file = currentMusicFile else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: currentMusicTitle ?? Self.displayTitle(forMusicPath: file),
+            MPMediaItemPropertyArtist: currentMusicArtist ?? nowPlayingGameTitle,
+            MPMediaItemPropertyAlbumTitle: nowPlayingGameTitle,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentMusicElapsed(),
+            MPNowPlayingInfoPropertyPlaybackRate: musicPausedByUser ? 0.0 : 1.0,
+        ]
+        if let nowPlayingArtwork {
+            info[MPMediaItemPropertyArtwork] = nowPlayingArtwork
+        }
+        if musicDuration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = musicDuration
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func teardownNowPlaying() {
+        for entry in remoteTargets {
+            entry.command.removeTarget(entry.target)
+        }
+        remoteTargets.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+    #endif
 }
