@@ -325,25 +325,29 @@ final class ArtemisAudio {
         if isMusic {
             currentMusicFile = file
             let stem = Self.musicStem(for: file)
-            currentMusicTitle = customMusicTitles[stem.lowercased()]
-                ?? meta?.title
-                ?? resolveMusicTitle?(file)
-                ?? Self.displayTitle(forMusicPath: file)
+            let customOrTag = customMusicTitles[stem.lowercased()] ?? meta?.title
+            currentMusicTitle = customOrTag ?? Self.displayTitle(forMusicPath: file)
             currentMusicArtist = meta?.artist
             musicLoops = loop
             musicDuration = Double(buffer.frameLength) / max(1.0, buffer.format.sampleRate)
             musicStartedAt = CACurrentMediaTime()
             musicPausedElapsed = 0
-            #if os(iOS)
-            configureRemoteCommandsIfNeeded()
-            #endif
             if musicPausedByUser {
                 node.pause()
             } else {
                 node.play()
             }
             #if os(iOS)
-            updateNowPlayingInfo()
+            let expectedFile = file
+            let needsLuaTitle = (customOrTag == nil)
+            Task { @MainActor [weak self] in
+                guard let self, self.currentMusicFile == expectedFile else { return }
+                if needsLuaTitle, let luaTitle = self.resolveMusicTitle?(expectedFile) {
+                    self.currentMusicTitle = luaTitle
+                }
+                self.configureRemoteCommandsIfNeeded()
+                self.updateNowPlayingInfo()
+            }
             #endif
         } else {
             node.play()
@@ -458,7 +462,11 @@ final class ArtemisAudio {
             let dw = iw * scale, dh = ih * scale
             image.draw(in: CGRect(x: (side - dw) / 2, y: (side - dh) / 2, width: dw, height: dh))
         }
-        return MPMediaItemArtwork(boundsSize: size) { _ in rendered }
+        return Self.wrapArtwork(rendered, size: size)
+    }
+
+    nonisolated private static func wrapArtwork(_ image: UIImage, size: CGSize) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: size) { _ in image }
     }
     #endif
 
@@ -489,22 +497,29 @@ final class ArtemisAudio {
         center.pauseCommand.isEnabled = true
         center.togglePlayPauseCommand.isEnabled = true
 
-        let playTarget = center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.resumeMusicByUser() }
+        remoteTargets = Self.registerRemoteCommands(on: center, owner: self)
+    }
+
+    nonisolated private static func registerRemoteCommands(
+        on center: MPRemoteCommandCenter,
+        owner: ArtemisAudio
+    ) -> [(command: MPRemoteCommand, target: Any)] {
+        let playTarget = center.playCommand.addTarget { [weak owner] _ in
+            Task { @MainActor in owner?.resumeMusicByUser() }
             return .success
         }
-        let pauseTarget = center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pauseMusicByUser() }
+        let pauseTarget = center.pauseCommand.addTarget { [weak owner] _ in
+            Task { @MainActor in owner?.pauseMusicByUser() }
             return .success
         }
-        let toggleTarget = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+        let toggleTarget = center.togglePlayPauseCommand.addTarget { [weak owner] _ in
             Task { @MainActor in
-                guard let self else { return }
-                if self.musicPausedByUser { self.resumeMusicByUser() } else { self.pauseMusicByUser() }
+                guard let owner else { return }
+                if owner.musicPausedByUser { owner.resumeMusicByUser() } else { owner.pauseMusicByUser() }
             }
             return .success
         }
-        remoteTargets = [
+        return [
             (center.playCommand, playTarget),
             (center.pauseCommand, pauseTarget),
             (center.togglePlayPauseCommand, toggleTarget),
