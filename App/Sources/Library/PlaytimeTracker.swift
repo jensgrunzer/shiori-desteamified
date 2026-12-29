@@ -83,10 +83,14 @@ final class PlaytimeTracker {
     private(set) var totalSeconds: [UInt32: Int64] = [:]
 
     @ObservationIgnored private var active: ActiveSession?
-    @ObservationIgnored private var flushTask: Task<Void, Never>?
+    @ObservationIgnored private var tickTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingSeconds: Double = 0
+    @ObservationIgnored private var ticksSinceFlush = 0
     @ObservationIgnored nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
 
-    private static let flushInterval: Duration = .seconds(60)
+    private static let tickInterval: Duration = .seconds(1)
+    private static let maxTickDelta: TimeInterval = 5.0
+    private static let flushEveryTicks = 60
     private static let deviceIDKey = "playtime.deviceID"
 
     private struct ActiveSession {
@@ -96,35 +100,63 @@ final class PlaytimeTracker {
         let engine: String?
         let steamAppID: UInt32?
         let vndbID: String?
-        /// Uses `ProcessInfo.processInfo.systemUptime` (freezes while device sleeps).
-        var segmentStartUptime: TimeInterval?
+        var lastTickUptime: TimeInterval?
     }
 
-    private static var isAppCurrentlyActive: Bool {
+    private static var isWindowCurrentlyFocused: Bool {
         #if os(iOS)
-        UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
+        guard UIApplication.shared.applicationState == .active,
+              UIApplication.shared.isProtectedDataAvailable else {
+            return false
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if !scenes.isEmpty {
+            return scenes.contains { $0.activationState == .foregroundActive }
+        }
+        return true
         #else
-        UIApplication.shared.applicationState == .active
+        return UIApplication.shared.applicationState == .active
         #endif
     }
 
     init() {
         let center = NotificationCenter.default
-        var pauseNames: [Notification.Name] = [
+        var appPauseNames: [Notification.Name] = [
             UIApplication.willResignActiveNotification,
             UIApplication.didEnterBackgroundNotification,
         ]
         #if os(iOS)
-        pauseNames.append(UIApplication.protectedDataWillBecomeUnavailableNotification)
+        appPauseNames.append(UIApplication.protectedDataWillBecomeUnavailableNotification)
         #endif
-        for name in pauseNames {
+        for name in appPauseNames {
             lifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.pauseAndFlush() }
             })
         }
-        lifecycleObservers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.resumeIfActive() }
-        })
+        for name in [UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification] {
+            lifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let sceneID = (note.object as? UIWindowScene)?.session.persistentIdentifier
+                MainActor.assumeIsolated { self?.handleSceneDeactivated(sceneID: sceneID) }
+            })
+        }
+        for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
+            lifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.resumeIfActive() }
+            })
+        }
+    }
+
+    private func handleSceneDeactivated(sceneID: String?) {
+        guard let sceneID else {
+            pauseAndFlush()
+            return
+        }
+        let otherActive = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .contains { $0.session.persistentIdentifier != sceneID && $0.activationState == .foregroundActive }
+        if !otherActive {
+            pauseAndFlush()
+        }
     }
 
     deinit {
@@ -177,14 +209,16 @@ final class PlaytimeTracker {
         isAppActive: Bool
     ) {
         guard appID != 0, !Self.isScreenshotLibrary else { return }
-        let activeNow = isAppActive && Self.isAppCurrentlyActive
+        let activeNow = isAppActive && Self.isWindowCurrentlyFocused
         if let current = active {
             if current.appID == appID {
-                if activeNow, current.segmentStartUptime == nil { resume(activeGameID: appID) }
+                if activeNow, current.lastTickUptime == nil { resume(activeGameID: appID) }
                 return
             }
             end(appID: current.appID)
         }
+        pendingSeconds = 0
+        ticksSinceFlush = 0
         let saves = gameFolder.appendingPathComponent("saves", isDirectory: true)
         active = ActiveSession(
             appID: appID,
@@ -193,18 +227,18 @@ final class PlaytimeTracker {
             engine: engine,
             steamAppID: steamAppID,
             vndbID: vndbID,
-            segmentStartUptime: activeNow ? ProcessInfo.processInfo.systemUptime : nil
+            lastTickUptime: activeNow ? ProcessInfo.processInfo.systemUptime : nil
         )
-        if activeNow { startPeriodicFlush() }
+        if activeNow { startTickLoop() }
     }
 
     func resume(activeGameID: UInt32?) {
-        guard Self.isAppCurrentlyActive,
+        guard Self.isWindowCurrentlyFocused,
               var session = active, activeGameID == session.appID, !Self.isScreenshotLibrary else { return }
-        if session.segmentStartUptime == nil {
-            session.segmentStartUptime = ProcessInfo.processInfo.systemUptime
+        if session.lastTickUptime == nil {
+            session.lastTickUptime = ProcessInfo.processInfo.systemUptime
             active = session
-            startPeriodicFlush()
+            startTickLoop()
         }
     }
 
@@ -214,18 +248,29 @@ final class PlaytimeTracker {
     }
 
     func pauseAndFlush() {
-        flushTask?.cancel()
-        flushTask = nil
-        guard active?.segmentStartUptime != nil else { return }
-        flush(clearSegment: true, forceWrite: true)
+        tickTask?.cancel()
+        tickTask = nil
+        guard var session = active else { return }
+        if let last = session.lastTickUptime {
+            let dt = ProcessInfo.processInfo.systemUptime - last
+            if dt > 0, dt <= Self.maxTickDelta {
+                pendingSeconds += dt
+            }
+            session.lastTickUptime = nil
+            active = session
+        }
+        if pendingSeconds > 0 {
+            flush(forceWrite: true)
+        }
     }
 
     func end(appID: UInt32) {
         guard let session = active, session.appID == appID else { return }
-        flushTask?.cancel()
-        flushTask = nil
-        flush(clearSegment: true, forceWrite: true)
+        pauseAndFlush()
+        flush(forceWrite: true)
         active = nil
+        pendingSeconds = 0
+        ticksSinceFlush = 0
     }
 
     // MARK: - Reading
@@ -334,8 +379,12 @@ final class PlaytimeTracker {
         }
 
         UserDefaults.standard.set(Double(clamped), forKey: Self.secondsKey(appID))
-        if var session = active, session.appID == appID, session.segmentStartUptime != nil {
-            session.segmentStartUptime = ProcessInfo.processInfo.systemUptime
+        if var session = active, session.appID == appID {
+            pendingSeconds = 0
+            ticksSinceFlush = 0
+            if session.lastTickUptime != nil {
+                session.lastTickUptime = ProcessInfo.processInfo.systemUptime
+            }
             active = session
         }
 
@@ -363,32 +412,54 @@ final class PlaytimeTracker {
 
     // MARK: - Internal
 
-    private func startPeriodicFlush() {
-        flushTask?.cancel()
-        flushTask = Task { [weak self] in
+    private func startTickLoop() {
+        tickTask?.cancel()
+        tickTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.flushInterval)
+                try? await Task.sleep(for: Self.tickInterval)
                 guard !Task.isCancelled else { break }
-                self?.flush(clearSegment: false, forceWrite: false)
+                self?.tick()
             }
         }
     }
 
-    private func flush(clearSegment: Bool, forceWrite: Bool) {
-        guard var session = active, !Self.isScreenshotLibrary else { return }
-        let now = Date.now
-        let shouldClear = clearSegment || !Self.isAppCurrentlyActive
-        var added = 0.0
-        if let start = session.segmentStartUptime {
-            let uptimeNow = ProcessInfo.processInfo.systemUptime
-            added = max(0, uptimeNow - start)
-            session.segmentStartUptime = shouldClear ? nil : uptimeNow
+    private func tick() {
+        guard var session = active, !Self.isScreenshotLibrary else {
+            tickTask?.cancel()
+            tickTask = nil
+            return
+        }
+        guard Self.isWindowCurrentlyFocused else {
+            // Lost focus without a prior notification: discard any gap and stop immediately.
+            tickTask?.cancel()
+            tickTask = nil
+            session.lastTickUptime = nil
             active = session
+            if pendingSeconds > 0 { flush(forceWrite: true) }
+            return
         }
-        if shouldClear, !clearSegment {
-            flushTask?.cancel()
-            flushTask = nil
+        let uptimeNow = ProcessInfo.processInfo.systemUptime
+        if let last = session.lastTickUptime {
+            let dt = uptimeNow - last
+            if dt > 0, dt <= Self.maxTickDelta {
+                pendingSeconds += dt
+            }
         }
+        session.lastTickUptime = uptimeNow
+        active = session
+        ticksSinceFlush += 1
+        if ticksSinceFlush >= Self.flushEveryTicks {
+            ticksSinceFlush = 0
+            flush(forceWrite: false)
+        }
+    }
+
+    private func flush(forceWrite: Bool) {
+        guard let session = active, !Self.isScreenshotLibrary else { return }
+        let now = Date.now
+        let added = max(0, pendingSeconds)
+        pendingSeconds = 0
+        ticksSinceFlush = 0
 
         let fm = FileManager.default
         let fileURL = session.savesFolder.appendingPathComponent(Self.fileName)
