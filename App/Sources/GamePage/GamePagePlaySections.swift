@@ -18,6 +18,9 @@ struct GamePagePlaySections: View {
         VNDBSection(game: game, model: model)
         if let record {
             SavesSection(game: game, record: record)
+            if record.engine?.engine == "artemis" {
+                ArtemisDisplayGameSection(appID: game.appID)
+            }
             PatchesSection(game: game, model: model)
         } else {
             PatchesSection(game: game, model: model, installed: false)
@@ -25,6 +28,31 @@ struct GamePagePlaySections: View {
         CompatibilitySection(appID: game.appID, name: game.name, engine: record?.engine?.engine)
             // The game's patch list, read here so a game not yet downloaded shows its section.
             .task(id: game.appID) { await patchList.load(appID: game.appID) }
+    }
+}
+
+private struct ArtemisDisplayGameSection: View {
+    let appID: UInt32
+    @State private var toolbarMode: DisplayScaling.ToolbarContrastMode
+
+    init(appID: UInt32) {
+        self.appID = appID
+        _toolbarMode = State(initialValue: DisplayScaling.toolbarContrastMode(for: appID))
+    }
+
+    var body: some View {
+        GamePageSection(title: "Display") {
+            GamePageRow {
+                Picker("Toolbar Contrast", selection: $toolbarMode) {
+                    ForEach(DisplayScaling.ToolbarContrastMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .onChange(of: toolbarMode) { _, newValue in
+                    DisplayScaling.setToolbarContrastMode(newValue, for: appID)
+                }
+            }
+        }
     }
 }
 #endif

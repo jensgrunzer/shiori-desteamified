@@ -21,6 +21,7 @@ private extension UIFont {
 /// code, so leaving returns to the library instead of closing the app.
 final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, UIGestureRecognizerDelegate {
     private let gameFolder: URL
+    private let appID: UInt32
     private let autoLoadSave: String?
     private let gameTitle: String?
     private let coverImage: UIImage?
@@ -63,6 +64,12 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
 
     init(gameFolder: URL, autoLoadSave: String? = nil, gameTitle: String? = nil, coverImage: UIImage? = nil, onFirstFrame: @escaping () -> Void = {}, onExit: @escaping () -> Void) {
         self.gameFolder = gameFolder
+        let slug = gameFolder.lastPathComponent
+        if let dash = slug.firstIndex(of: "-"), let parsed = UInt32(slug[..<dash]) {
+            self.appID = parsed
+        } else {
+            self.appID = 0
+        }
         self.autoLoadSave = autoLoadSave
         self.gameTitle = gameTitle
         self.coverImage = coverImage
@@ -674,6 +681,9 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         let tweenBeforeFit = player.stage.tweenRevision
         syncFitUI(player)
         if player.stage.tweenRevision != tweenBeforeFit { needsStage = true }
+        if player.updateToolbarBackdrop(mode: DisplayScaling.toolbarContrastMode(for: appID).intValue) {
+            needsStage = true
+        }
         stepSoftwareVideo()
         draw(player)
     }

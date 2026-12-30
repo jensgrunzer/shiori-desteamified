@@ -54,6 +54,43 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
     static let messageWindowExtendToBottomKey = "artemisMessageWindowExtendToBottom"
     static let messageTextSizePresetKey = "artemisMessageTextSizePreset"
     static let messageTextSizeCustomKey = "artemisMessageTextSizeCustom"
+    enum ToolbarContrastMode: String, CaseIterable, Identifiable, Sendable {
+        case auto
+        case on
+        case off
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .auto: "Auto (Low Contrast)"
+            case .on: "Always On"
+            case .off: "Off"
+            }
+        }
+
+        var intValue: Int {
+            switch self {
+            case .auto: 0
+            case .on: 1
+            case .off: 2
+            }
+        }
+    }
+
+    static func toolbarContrastModeKey(for appID: UInt32) -> String {
+        "artemis.toolbarBackdrop.\(appID)"
+    }
+
+    static func toolbarContrastMode(for appID: UInt32) -> ToolbarContrastMode {
+        UserDefaults.standard.string(forKey: toolbarContrastModeKey(for: appID))
+            .flatMap(ToolbarContrastMode.init(rawValue:)) ?? .auto
+    }
+
+    static func setToolbarContrastMode(_ mode: ToolbarContrastMode, for appID: UInt32) {
+        UserDefaults.standard.set(mode.rawValue, forKey: toolbarContrastModeKey(for: appID))
+    }
+
     static let spriteScaleModeKey = "artemisSpriteScaleMode"
     static let spriteCustomScaleKey = "artemisSpriteCustomScale"
 
