@@ -31,6 +31,7 @@ final class ArtemisAudio {
     }
 
     private var music: Channel?
+    private var fadingOutMusic: Channel?
     private var effects: [String: Channel] = [:]
     private var fadingOutEffects: [String: [Channel]] = [:]
     private var voiceEffectIDs: Set<String> = []
@@ -167,13 +168,20 @@ final class ArtemisAudio {
         let pan = tag["pan"].map { _ in tag.number("pan") }
         switch tag.name {
         case "splay", "sfadein":
+            if let oldFade = fadingOutMusic { remove(oldFade); fadingOutMusic = nil }
             stop(music, fadeMs: 0)
             music = play(tag["file"], loop: tag["loop"] != "0", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, isMusic: true, data: data)
         case "sxfade":
-            // The old music fades out while the new one fades in.
-            stop(music, fadeMs: tag.number("time"))
+            // Keep at most one fading-out BGM buffer so rapid skipping doesn't pile up 50 MB PCM tracks.
+            if let oldFade = fadingOutMusic { remove(oldFade); fadingOutMusic = nil }
+            if let prev = music {
+                let ms = tag.number("time")
+                if ms > 0 { fadingOutMusic = prev }
+                stop(prev, fadeMs: ms)
+            }
             music = play(tag["file"], loop: tag["loop"] != "0", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, isMusic: true, data: data)
         case "sstop", "sfadeout":
+            if let oldFade = fadingOutMusic { remove(oldFade); fadingOutMusic = nil }
             stop(music, fadeMs: tag.number("time"))
             music = nil
             currentMusicFile = nil
@@ -206,15 +214,6 @@ final class ArtemisAudio {
                     deferredVoices[id] = (tag, resolved)
                 }
                 return
-            }
-            if isVoice {
-                let otherActive = voiceEffectIDs.filter { otherID in
-                    guard otherID != id, let ch = effects[otherID] else { return false }
-                    return ch.node.isPlaying && !ch.finished
-                }.sorted()
-                if !otherActive.isEmpty {
-                    onNowPlayingLog?("[VoiceOverlap] new id=\(id) file=\(tag["file"] ?? "") active=\(otherActive)")
-                }
             }
             stopFadingOut(id: id)
             stop(effects[id], fadeMs: 0)
@@ -285,6 +284,7 @@ final class ArtemisAudio {
 
     func stopAll() {
         stopStream()
+        if let oldFade = fadingOutMusic { remove(oldFade); fadingOutMusic = nil }
         stop(music, fadeMs: 0)
         music = nil
         currentMusicFile = nil
@@ -457,6 +457,7 @@ final class ArtemisAudio {
 
     private func remove(_ channel: Channel) {
         fades = fades.filter { $0.value.channel !== channel }
+        if fadingOutMusic === channel { fadingOutMusic = nil }
         for (id, list) in fadingOutEffects {
             let remaining = list.filter { $0 !== channel }
             if remaining.isEmpty {
