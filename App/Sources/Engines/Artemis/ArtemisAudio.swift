@@ -23,11 +23,38 @@ final class ArtemisAudio {
         var gain: Float
         var pan: Float
         var finished = false
-        init(node: AVAudioPlayerNode, gain: Float, pan: Float) {
+        let voiceSpeaker: String?
+        let isLoop: Bool
+        init(node: AVAudioPlayerNode, gain: Float, pan: Float, voiceSpeaker: String? = nil, isLoop: Bool = false) {
             self.node = node
             self.gain = gain
             self.pan = pan
+            self.voiceSpeaker = voiceSpeaker
+            self.isLoop = isLoop
         }
+    }
+
+    /// Extracts a generic speaker key from a voice path (e.g. `:vo/mtt/man_mtt_000076.ogg` -> `"vo/mtt"`,
+    /// or `:vo/rin_0012.ogg` -> `"rin"`), returning nil when ambiguous so unrelated voices stay untouched.
+    private static func voiceSpeakerKey(for file: String?) -> String? {
+        guard let file, !file.isEmpty else { return nil }
+        let norm = file.replacingOccurrences(of: "\\", with: "/").lowercased()
+        let parts = norm.split(separator: "/").map { part -> String in
+            part.hasPrefix(":") ? String(part.dropFirst()) : String(part)
+        }
+        if let idx = parts.firstIndex(where: { $0 == "vo" || $0 == "voice" }), idx + 2 < parts.count {
+            let folder = parts[idx + 1]
+            if !folder.isEmpty, folder != "sys" && folder != "sysvo" && folder != "rnd" {
+                return "vo/" + folder
+            }
+        }
+        guard let last = parts.last else { return nil }
+        let stem = (last as NSString).deletingPathExtension
+        let trimmed = stem.replacingOccurrences(of: #"[_-]?\d+$"#, with: "", options: .regularExpression)
+        if trimmed.count >= 2, trimmed != "vo", trimmed != "voice", trimmed != "cv" {
+            return trimmed
+        }
+        return nil
     }
 
     private var music: Channel?
@@ -215,9 +242,14 @@ final class ArtemisAudio {
                 }
                 return
             }
+            let isLoop = (tag["loop"] == "1")
+            let speakerKey = (isVoice && !isLoop) ? Self.voiceSpeakerKey(for: tag["file"]) : nil
+            if let speakerKey {
+                stopSameSpeakerVoices(speakerKey, excludingID: id)
+            }
             stopFadingOut(id: id)
             stop(effects[id], fadeMs: 0)
-            if let ch = play(tag["file"], loop: tag["loop"] == "1", fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, data: data) {
+            if let ch = play(tag["file"], loop: isLoop, fadeIn: tag.number("time"), gain: gain ?? 1000, pan: pan ?? 0, voiceSpeaker: speakerKey, data: data) {
                 effects[id] = ch
                 if isVoice { voiceEffectIDs.insert(id) } else { voiceEffectIDs.remove(id) }
             } else {
@@ -347,12 +379,12 @@ final class ArtemisAudio {
         return buffer
     }
 
-    private func play(_ file: String?, loop: Bool, fadeIn: Double, gain: Double, pan: Double, isMusic: Bool = false, data: (String) -> Data?) -> Channel? {
+    private func play(_ file: String?, loop: Bool, fadeIn: Double, gain: Double, pan: Double, isMusic: Bool = false, voiceSpeaker: String? = nil, data: (String) -> Data?) -> Channel? {
         guard let file, !file.isEmpty, let loaded = buffer(file, readMetadata: isMusic, data: data) else { return nil }
         let buffer = loaded.buffer
         let meta = loaded.meta
         let node = AVAudioPlayerNode()
-        let channel = Channel(node: node, gain: fadeIn > 0 ? 0 : Float(gain / 1000), pan: Float(pan / 1000))
+        let channel = Channel(node: node, gain: fadeIn > 0 ? 0 : Float(gain / 1000), pan: Float(pan / 1000), voiceSpeaker: voiceSpeaker, isLoop: loop)
         node.pan = channel.pan
         let shouldStartEngine = !(isMusic && musicPausedByUser && !hasActiveNonMusicAudio())
         var resolvedLoopPart: AVAudioPCMBuffer?
@@ -448,6 +480,24 @@ final class ArtemisAudio {
             stop(ch, fadeMs: fadeMs)
         }
         voiceEffectIDs.remove(id)
+    }
+
+    private func stopSameSpeakerVoices(_ speakerKey: String, excludingID: String) {
+        for (otherID, ch) in Array(effects) where otherID != excludingID {
+            if !ch.isLoop, ch.voiceSpeaker == speakerKey {
+                effects.removeValue(forKey: otherID)
+                voiceEffectIDs.remove(otherID)
+                remove(ch)
+            }
+        }
+        for (otherID, list) in Array(fadingOutEffects) {
+            for ch in list where !ch.isLoop && ch.voiceSpeaker == speakerKey {
+                remove(ch)
+            }
+            if fadingOutEffects[otherID] == nil {
+                voiceEffectIDs.remove(otherID)
+            }
+        }
     }
 
     private func stopFadingOut(id: String) {
