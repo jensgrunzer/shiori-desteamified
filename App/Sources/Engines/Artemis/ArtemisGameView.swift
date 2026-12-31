@@ -147,7 +147,6 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         let menu = UITapGestureRecognizer(target: self, action: #selector(rightClick(_:)))
         menu.numberOfTouchesRequired = 2
         view.addGestureRecognizer(menu)
-        tap.require(toFail: menu)
         let back = UISwipeGestureRecognizer(target: self, action: #selector(swipedBack(_:)))
         back.direction = .left
         back.fingersOnly()
