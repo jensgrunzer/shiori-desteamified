@@ -598,6 +598,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             oldTexture = renderer?.makeTarget(width: width, height: height)
             needsStage = true
             lastTextState = ""
+            lastBuiltMsgRevision = -1
         }
         lastFitUIKey = ""
         syncFitUI(player)
@@ -723,8 +724,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         let spriteKey = "\(spriteMode.rawValue)|\(Int((spriteCustom * 1000).rounded()))"
         let mwExtend = DisplayScaling.messageWindowExtendToBottom
         let mwKey = Int((mwOffset * 1000).rounded())
-        let treeCount = player.stage.root.children.reduce(player.stage.root.children.count) { $0 + $1.children.count }
-        let key = "\(player.stage.presentationCount)|\(treeCount)|\(suppressMenu)|\(menuBGMode.rawValue)|\(mwKey)|\(mwExtend)|\(textKey)|\(spriteKey)|\(Int(visible.minX.rounded()))x\(Int(visible.minY.rounded()))x\(Int(visible.width.rounded()))x\(Int(visible.height.rounded()))"
+        let key = "\(player.stage.structureRevision)|\(suppressMenu)|\(menuBGMode.rawValue)|\(mwKey)|\(mwExtend)|\(textKey)|\(spriteKey)|\(Int(visible.minX.rounded()))x\(Int(visible.minY.rounded()))x\(Int(visible.width.rounded()))x\(Int(visible.height.rounded()))"
         guard key != lastFitUIKey else { return }
         lastFitUIKey = key
         player.updateTextScale(textScale)
@@ -741,17 +741,67 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
 
     /// Renders the frame when something on screen changed: the stage (when it did) into its
     /// texture, then on the drawable the stage, a transition's outgoing frame, and the text.
+    private var cachedMetalTexts: [ArtemisMetalRenderer.Text] = []
+    private var cachedOverlayIDs: Set<String> = []
+    private var lastBuiltMsgRevision = -1
+    private var lastBuiltStructureRevision = -1
+    private var lastBuiltTextPixelScale = 0.0
+    private var lastBuiltMsgVisible = true
+    private var lastBuiltWasRevealing = false
+
     private func draw(_ player: ArtemisPlayer) {
         guard let renderer, let stageTexture, let oldTexture else { return }
         let pixels = Double(stageTexture.width) / player.stage.width
-        let texts = player.metalTexts(scale: pixels)
-        // Text in the tree (layered) redraws the stage; the rest only the top.
-        let textState = texts.map { "\($0.id):\(ObjectIdentifier($0.image).hashValue):\($0.reveal?.count ?? -1):\($0.reveal?.last.map { "\($0)" } ?? "")" }
-            .joined(separator: "|") + "|\(player.messageTextVisible)"
-        let layeredState = texts.filter(\.layered).map { "\($0.id):\(ObjectIdentifier($0.image).hashValue):\($0.reveal?.last.map { "\($0)" } ?? "")" }.joined()
-        if layeredState != lastLayeredState {
-            lastLayeredState = layeredState
-            needsStage = true
+        let revealing = player.messages.isRevealing
+        let msgRev = player.messages.revision
+        let structRev = player.stage.structureRevision
+        let textVisible = player.messageTextVisible
+
+        let shouldRebuildText = needsStage
+            || transition != nil
+            || msgRev != lastBuiltMsgRevision
+            || structRev != lastBuiltStructureRevision
+            || revealing
+            || lastBuiltWasRevealing
+            || textVisible != lastBuiltMsgVisible
+            || abs(pixels - lastBuiltTextPixelScale) > 0.001
+
+        let texts: [ArtemisMetalRenderer.Text]
+        let overlayIDs: Set<String>
+        let textState: String
+        if shouldRebuildText {
+            lastBuiltMsgRevision = msgRev
+            lastBuiltStructureRevision = structRev
+            lastBuiltTextPixelScale = pixels
+            lastBuiltMsgVisible = textVisible
+            lastBuiltWasRevealing = revealing
+
+            texts = player.metalTexts(scale: pixels)
+            let stageSize = CGSize(width: player.stage.width, height: player.stage.height)
+            var nextOverlay: Set<String> = []
+            for t in texts where t.layered && !nextOverlay.contains(t.id) {
+                let bounds = CGRect(origin: t.origin, size: t.size ?? stageSize)
+                if player.stage.canOverlayMessageLayer(t.id, textBounds: bounds) {
+                    nextOverlay.insert(t.id)
+                }
+            }
+            overlayIDs = nextOverlay
+            cachedMetalTexts = texts
+            cachedOverlayIDs = overlayIDs
+
+            textState = texts.map { "\($0.id):\(ObjectIdentifier($0.image).hashValue):\($0.reveal?.count ?? -1):\($0.reveal?.last.map { "\($0)" } ?? "")" }
+                .joined(separator: "|") + "|\(textVisible)"
+            let layeredState = texts.filter { $0.layered && !overlayIDs.contains($0.id) }
+                .map { "\($0.id):\(ObjectIdentifier($0.image).hashValue):\($0.reveal?.last.map { "\($0)" } ?? "")" }
+                .joined()
+            if layeredState != lastLayeredState {
+                lastLayeredState = layeredState
+                needsStage = true
+            }
+        } else {
+            texts = cachedMetalTexts
+            overlayIDs = cachedOverlayIDs
+            textState = lastTextState
         }
         var progress: Double?
         if let transition {
@@ -788,7 +838,8 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         if needsStage {
             needsStage = false
             renderer.prefetch(player.stage.animeFrameImages)
-            renderer.render(stage: player.stage, texts: texts, textsVisible: false, into: stageTexture, commandBuffer: buffer)
+            renderer.render(stage: player.stage, texts: texts, textsVisible: false, into: stageTexture,
+                            commandBuffer: buffer, skipLayeredTextIDs: overlayIDs)
         }
         renderer.presentStage(stageTexture, into: drawable.texture, commandBuffer: buffer)
         if let progress, let transition {
@@ -797,7 +848,8 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         }
         if player.messageTextVisible {
             renderer.renderTexts(texts, stageSize: CGSize(width: player.stage.width, height: player.stage.height),
-                                 stage: player.stage, into: drawable.texture, commandBuffer: buffer)
+                                 stage: player.stage, overlayLayeredIDs: overlayIDs,
+                                 into: drawable.texture, commandBuffer: buffer)
         }
         let shouldLift = !firstFrameCommitted && onFirstFrame != nil
             && player.pendingAutoLoadFile == nil
@@ -954,6 +1006,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var waitingForJumpDialog = false
     private var jumpRequestedAt: CFAbsoluteTime = 0
     private var lastBacklogDiag = ""
+    private var lastBacklogProbeKey = ""
 
     private func backlogLayout(for player: ArtemisPlayer) -> (frame: CGRect, scale: CGFloat) {
         let stageSize = CGSize(width: max(1, player.stage.width), height: max(1, player.stage.height))
@@ -962,7 +1015,13 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     }
 
     private func syncSmoothBacklog(_ player: ArtemisPlayer) {
-        if player.wait == .stop || player.stage.layer("500.0.drag") != nil {
+        let dragPresent = player.stage.layer("500.0.drag") != nil
+        let probeKey = "\(player.wait)|\(player.stage.structureRevision)|\(dragPresent)|\(waitingForJumpDialog)"
+        if smoothBacklogView == nil && !waitingForJumpDialog && probeKey == lastBacklogProbeKey {
+            return
+        }
+        lastBacklogProbeKey = probeKey
+        if player.wait == .stop || dragPresent {
             let diag = player.smoothBacklogDiag
             if diag != lastBacklogDiag {
                 lastBacklogDiag = diag

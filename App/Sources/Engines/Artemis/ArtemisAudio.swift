@@ -368,11 +368,24 @@ final class ArtemisAudio {
         else { return nil }
         buffer.frameLength = AVAudioFrameCount(pcm.frameCount)
         let channels = pcm.channels
+        let count = pcm.frameCount
+        let scale: Float = 1.0 / 32768.0
         pcm.samples.withUnsafeBufferPointer { samples in
-            for channel in 0 ..< channels {
-                let out = buffer.floatChannelData![channel]
-                for frame in 0 ..< pcm.frameCount {
-                    out[frame] = Float(samples[frame * channels + channel]) / 32768
+            guard let base = samples.baseAddress, let channelData = buffer.floatChannelData else { return }
+            if channels == 2 {
+                let left = channelData[0], right = channelData[1]
+                var src = base
+                for frame in 0 ..< count {
+                    left[frame] = Float(src[0]) * scale
+                    right[frame] = Float(src[1]) * scale
+                    src = src.advanced(by: 2)
+                }
+            } else {
+                for channel in 0 ..< channels {
+                    let out = channelData[channel]
+                    for frame in 0 ..< count {
+                        out[frame] = Float(base[frame * channels + channel]) * scale
+                    }
                 }
             }
         }
