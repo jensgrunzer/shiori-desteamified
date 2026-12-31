@@ -50,6 +50,7 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
     }
     static let advanceThroughVoiceKey = "artemisAdvanceThroughVoice"
     static let autoWaitForVoiceKey = "artemisAutoWaitForVoice"
+    static let autoNoVoiceDelayKey = "artemisAutoNoVoiceDelay"
 
     /// When true, tapping while a voice plays stops the voice and advances in one tap.
     static var advanceThroughVoice: Bool {
@@ -60,13 +61,22 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
         set { UserDefaults.standard.set(newValue, forKey: advanceThroughVoiceKey) }
     }
 
-    /// When false, Auto Mode advances as soon as text finishes revealing without waiting for voices.
+    /// When false, Auto Mode waits `autoNoVoiceDelay` seconds after text finishes revealing without waiting for voices.
     static var autoWaitForVoice: Bool {
         get {
             guard UserDefaults.standard.object(forKey: autoWaitForVoiceKey) != nil else { return true }
             return UserDefaults.standard.bool(forKey: autoWaitForVoiceKey)
         }
         set { UserDefaults.standard.set(newValue, forKey: autoWaitForVoiceKey) }
+    }
+
+    /// Delay in seconds after text reveal finishes when `autoWaitForVoice` is false.
+    static var autoNoVoiceDelay: Double {
+        get {
+            guard UserDefaults.standard.object(forKey: autoNoVoiceDelayKey) != nil else { return 0.0 }
+            return max(0.0, min(5.0, UserDefaults.standard.double(forKey: autoNoVoiceDelayKey)))
+        }
+        set { UserDefaults.standard.set(max(0.0, min(5.0, newValue)), forKey: autoNoVoiceDelayKey) }
     }
     static let legacyFullBleedKey = "fullBleedMenuBackgrounds"
     static let messageWindowPresetKey = "artemisMessageWindowPreset"

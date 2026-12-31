@@ -30,6 +30,7 @@ struct SettingsScreen: View {
     @State private var autoContinue = DisplayScaling.autoContinueLatestSave
     @State private var advanceThroughVoice = DisplayScaling.advanceThroughVoice
     @State private var autoWaitForVoice = DisplayScaling.autoWaitForVoice
+    @State private var autoNoVoiceDelay = DisplayScaling.autoNoVoiceDelay
 
     var body: some View {
         NavigationStack {
@@ -216,6 +217,18 @@ struct SettingsScreen: View {
                     Toggle(isOn: $autoWaitForVoice) {
                         Label("Auto Mode Waits for Voice", systemImage: "waveform")
                     }
+                    if !autoWaitForVoice {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Auto Delay After Text")
+                                Spacer()
+                                Text(autoNoVoiceDelay < 0.05 ? "Instant" : String(format: "%.1f s", autoNoVoiceDelay))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            Slider(value: $autoNoVoiceDelay, in: 0.0 ... 5.0, step: 0.1)
+                        }
+                    }
                     Toggle(isOn: $metalFX) {
                         Label("MetalFX Upscaling", systemImage: "sparkles.tv")
                     }
@@ -259,6 +272,7 @@ struct SettingsScreen: View {
             .onChange(of: autoContinue) { _, on in DisplayScaling.autoContinueLatestSave = on }
             .onChange(of: advanceThroughVoice) { _, on in DisplayScaling.advanceThroughVoice = on }
             .onChange(of: autoWaitForVoice) { _, on in DisplayScaling.autoWaitForVoice = on }
+            .onChange(of: autoNoVoiceDelay) { _, val in DisplayScaling.autoNoVoiceDelay = val }
         }
     }
 

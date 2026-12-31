@@ -639,6 +639,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         // onFirstFrame lifted in draw() after the first real Metal frame commits.
         player.advanceThroughVoice = DisplayScaling.advanceThroughVoice
         player.autoWaitForVoice = DisplayScaling.autoWaitForVoice
+        player.autoNoVoiceDelayMs = DisplayScaling.autoNoVoiceDelay * 1000.0
         let elapsed = (CACurrentMediaTime() - startTime) * 1000
         player.update(time: elapsed)
         if player.pendingAutoLoadFile != nil {
