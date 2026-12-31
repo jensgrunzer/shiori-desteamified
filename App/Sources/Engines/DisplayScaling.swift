@@ -48,6 +48,26 @@ enum DisplayScaling: String, CaseIterable, Identifiable, Sendable {
         get { UserDefaults.standard.bool(forKey: autoContinueKey) }
         set { UserDefaults.standard.set(newValue, forKey: autoContinueKey) }
     }
+    static let advanceThroughVoiceKey = "artemisAdvanceThroughVoice"
+    static let autoWaitForVoiceKey = "artemisAutoWaitForVoice"
+
+    /// When true, tapping while a voice plays stops the voice and advances in one tap.
+    static var advanceThroughVoice: Bool {
+        get {
+            guard UserDefaults.standard.object(forKey: advanceThroughVoiceKey) != nil else { return true }
+            return UserDefaults.standard.bool(forKey: advanceThroughVoiceKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: advanceThroughVoiceKey) }
+    }
+
+    /// When false, Auto Mode advances as soon as text finishes revealing without waiting for voices.
+    static var autoWaitForVoice: Bool {
+        get {
+            guard UserDefaults.standard.object(forKey: autoWaitForVoiceKey) != nil else { return true }
+            return UserDefaults.standard.bool(forKey: autoWaitForVoiceKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: autoWaitForVoiceKey) }
+    }
     static let legacyFullBleedKey = "fullBleedMenuBackgrounds"
     static let messageWindowPresetKey = "artemisMessageWindowPreset"
     static let messageWindowCustomOffsetKey = "artemisMessageWindowCustomOffset"

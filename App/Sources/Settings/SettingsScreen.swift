@@ -28,6 +28,8 @@ struct SettingsScreen: View {
     @State private var artemisUpscaler = ArtemisUpscaler.current
     @State private var artemisSharpness = Double(ArtemisUpscaler.currentSharpness)
     @State private var autoContinue = DisplayScaling.autoContinueLatestSave
+    @State private var advanceThroughVoice = DisplayScaling.advanceThroughVoice
+    @State private var autoWaitForVoice = DisplayScaling.autoWaitForVoice
 
     var body: some View {
         NavigationStack {
@@ -208,6 +210,12 @@ struct SettingsScreen: View {
                     Toggle(isOn: $autoContinue) {
                         Label("Skip Menu (Auto-Continue)", systemImage: "arrow.uturn.right.circle")
                     }
+                    Toggle(isOn: $advanceThroughVoice) {
+                        Label("Skip Voice on Advance Tap", systemImage: "forward.end")
+                    }
+                    Toggle(isOn: $autoWaitForVoice) {
+                        Label("Auto Mode Waits for Voice", systemImage: "waveform")
+                    }
                     Toggle(isOn: $metalFX) {
                         Label("MetalFX Upscaling", systemImage: "sparkles.tv")
                     }
@@ -249,6 +257,8 @@ struct SettingsScreen: View {
             .onChange(of: artemisUpscaler) { _, mode in ArtemisUpscaler.current = mode }
             .onChange(of: artemisSharpness) { _, value in ArtemisUpscaler.currentSharpness = Float(value) }
             .onChange(of: autoContinue) { _, on in DisplayScaling.autoContinueLatestSave = on }
+            .onChange(of: advanceThroughVoice) { _, on in DisplayScaling.advanceThroughVoice = on }
+            .onChange(of: autoWaitForVoice) { _, on in DisplayScaling.autoWaitForVoice = on }
         }
     }
 
