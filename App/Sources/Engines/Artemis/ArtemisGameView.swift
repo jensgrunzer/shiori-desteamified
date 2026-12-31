@@ -631,6 +631,7 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
 
     @objc private func frame() {
         guard let player else { return }
+        let tFrame0 = CACurrentMediaTime()
         let currentStage = CGSize(width: player.stage.width, height: player.stage.height)
         let currentScaling = DisplayScaling.current
         if currentStage != lastStageSize || view.bounds.size != lastViewSize || currentScaling != lastDisplayScaling {
@@ -642,7 +643,9 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         player.autoWaitForVoice = DisplayScaling.autoWaitForVoice
         player.autoNoVoiceDelayMs = DisplayScaling.autoNoVoiceDelay * 1000.0
         let elapsed = (CACurrentMediaTime() - startTime) * 1000
+        let tUpd0 = CACurrentMediaTime()
         player.update(time: elapsed)
+        perfUpdMs = (CACurrentMediaTime() - tUpd0) * 1000
         if player.pendingAutoLoadFile != nil {
             _ = player.tryAutoLoadPendingSave(now: elapsed)
             if player.pendingAutoLoadFile != nil { return }
@@ -678,17 +681,23 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
         }
         lastTweenRevision = player.stage.tweenRevision
         lastVideoRevision = player.stage.videoRevision
+        let tBg0 = CACurrentMediaTime()
         #if os(iOS)
         syncSmoothBacklog(player)
         #endif
+        let tFit0 = CACurrentMediaTime()
+        perfBgMs = (tFit0 - tBg0) * 1000
         let tweenBeforeFit = player.stage.tweenRevision
         syncFitUI(player)
         if player.stage.tweenRevision != tweenBeforeFit { needsStage = true }
+        let tTb0 = CACurrentMediaTime()
+        perfFitMs = (tTb0 - tFit0) * 1000
         if player.updateToolbarBackdrop(mode: DisplayScaling.toolbarContrastMode(for: appID).intValue) {
             needsStage = true
         }
+        perfTbMs = (CACurrentMediaTime() - tTb0) * 1000
         stepSoftwareVideo()
-        draw(player)
+        draw(player, frameStart: tFrame0)
     }
 
     private var lastFitUIKey = ""
@@ -749,8 +758,9 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var lastBuiltMsgVisible = true
     private var lastBuiltWasRevealing = false
 
-    private func draw(_ player: ArtemisPlayer) {
+    private func draw(_ player: ArtemisPlayer, frameStart: CFTimeInterval = CACurrentMediaTime()) {
         guard let renderer, let stageTexture, let oldTexture else { return }
+        let tDraw0 = CACurrentMediaTime()
         let pixels = Double(stageTexture.width) / player.stage.width
         let revealing = player.messages.isRevealing
         let msgRev = player.messages.revision
@@ -835,21 +845,41 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
             }
         }
         #endif
+        let didStage = needsStage
+        var renderMs = 0.0
         if needsStage {
             needsStage = false
+            let tR0 = CACurrentMediaTime()
             renderer.prefetch(player.stage.animeFrameImages)
             renderer.render(stage: player.stage, texts: texts, textsVisible: false, into: stageTexture,
                             commandBuffer: buffer, skipLayeredTextIDs: overlayIDs)
+            renderMs = (CACurrentMediaTime() - tR0) * 1000
         }
+        let tP0 = CACurrentMediaTime()
         renderer.presentStage(stageTexture, into: drawable.texture, commandBuffer: buffer)
         if let progress, let transition {
             renderer.dissolve(old: oldTexture, over: drawable.texture, progress: progress, rule: transition.rule,
                               vague: transition.vague, commandBuffer: buffer)
         }
+        let tT0 = CACurrentMediaTime()
         if player.messageTextVisible {
             renderer.renderTexts(texts, stageSize: CGSize(width: player.stage.width, height: player.stage.height),
                                  stage: player.stage, overlayLayeredIDs: overlayIDs,
                                  into: drawable.texture, commandBuffer: buffer)
+        }
+        let nowWall = CACurrentMediaTime()
+        let presMs = (tT0 - tP0) * 1000
+        let tdrawMs = (nowWall - tT0) * 1000
+        let totalMs = (nowWall - frameStart) * 1000
+        let txtBuildMs = (tP0 - tDraw0) * 1000 - renderMs
+        let gapMs = lastPerfFrameAt > 0 ? (frameStart - lastPerfFrameAt) * 1000 : 16.6
+        lastPerfFrameAt = frameStart
+        perfFrames += 1
+        if (perfFrames == 60 || totalMs > 16.0 || gapMs > 28.0), (nowWall - lastPerfLogAt) >= 1.5 {
+            lastPerfLogAt = nowWall
+            player.log(String(format: "[Perf] tot=%.1fms gap=%.1fms upd=%.1f bg=%.1f fit=%.1f tb=%.1f txt=%.1f rnd=%.1f pres=%.1f td=%.1f didSt=%@ rev=%@ ov=%d ups=%@",
+                              totalMs, gapMs, perfUpdMs, perfBgMs, perfFitMs, perfTbMs, txtBuildMs, renderMs, presMs, tdrawMs,
+                              didStage ? "Y" : "N", revealing ? "Y" : "N", overlayIDs.count, renderer.upscaler.rawValue))
         }
         let shouldLift = !firstFrameCommitted && onFirstFrame != nil
             && player.pendingAutoLoadFile == nil
@@ -1007,6 +1037,13 @@ final class ArtemisGameViewController: UIViewController, ArtemisMediaDelegate, U
     private var jumpRequestedAt: CFAbsoluteTime = 0
     private var lastBacklogDiag = ""
     private var lastBacklogProbeKey = ""
+    private var perfFrames = 0
+    private var lastPerfLogAt: CFTimeInterval = 0
+    private var lastPerfFrameAt: CFTimeInterval = 0
+    private var perfUpdMs = 0.0
+    private var perfBgMs = 0.0
+    private var perfFitMs = 0.0
+    private var perfTbMs = 0.0
 
     private func backlogLayout(for player: ArtemisPlayer) -> (frame: CGRect, scale: CGFloat) {
         let stageSize = CGSize(width: max(1, player.stage.width), height: max(1, player.stage.height))
